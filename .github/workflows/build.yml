@@ -112,6 +112,7 @@ jobs:
           import android.widget.Button
           import android.widget.LinearLayout
           import android.widget.TextView
+          import android.widget.Button
 
           class MainActivity : Activity() {
             override fun onCreate(savedInstanceState: Bundle?) {
@@ -155,15 +156,21 @@ jobs:
           import android.view.accessibility.AccessibilityEvent
           import android.view.accessibility.AccessibilityNodeInfo
           import android.widget.TextView
+          import android.widget.Button
           import android.graphics.Color
           import android.view.View
+          import android.view.ViewGroup
           import android.view.MotionEvent
           import android.util.DisplayMetrics
           import java.util.Locale
 
           class CleanerService : AccessibilityService() {
             private lateinit var wm: WindowManager
-            private var bubble: TextView? = null
+            private var bubble: LinearLayout? = null
+            private var counterView: TextView? = null
+            private var statusView: TextView? = null
+            private var startButton: Button? = null
+            private var speedView: TextView? = null
             private var running = false
             private var busy = false
             private var lastTap = 0L
@@ -188,15 +195,72 @@ jobs:
 
             private fun showBubble() {
               if (bubble != null) return
-              val b = TextView(this).apply {
-                text = "VK\n▶"
-                textSize = 13f
-                setTextColor(Color.WHITE)
-                setBackgroundColor(Color.rgb(35, 110, 220))
-                gravity = Gravity.CENTER
-                setPadding(13, 9, 13, 9)
-                elevation = 12f
+              val panel = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(12, 10, 12, 10)
+                setBackgroundColor(Color.rgb(28, 75, 135))
+                elevation = 16f
               }
+              val title = TextView(this).apply {
+                text = "VK CLEANER"
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+              }
+              counterView = TextView(this).apply {
+                text = "Нажатий: 0"
+                textSize = 20f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+              }
+              statusView = TextView(this).apply {
+                text = "Готово"
+                textSize = 14f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+              }
+              startButton = Button(this).apply {
+                text = "СТАРТ"
+                textSize = 15f
+                setOnClickListener {
+                  running = !running
+                  if (running) {
+                    updatePanel("Проверяю экран VK…")
+                    scan()
+                  } else updatePanel("Пауза")
+                }
+              }
+              val speedsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+              }
+              val speedButtons = listOf("БЫСТРО", "СРЕДНЕ", "МЕДЛЕННО")
+              speedButtons.forEachIndexed { index, titleText ->
+                val button = Button(this).apply {
+                  text = titleText
+                  textSize = 10f
+                  minWidth = 0
+                  setPadding(4, 4, 4, 4)
+                  setOnClickListener {
+                    speedIndex = index
+                    updatePanel("Скорость: ${speedNames[speedIndex]}")
+                  }
+                }
+                speedsRow.addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+              }
+              speedView = TextView(this).apply {
+                text = "Интервал: ${speeds[speedIndex] / 1000.0} сек"
+                textSize = 12f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+              }
+              panel.addView(title)
+              panel.addView(counterView)
+              panel.addView(statusView)
+              panel.addView(startButton)
+              panel.addView(speedsRow)
+              panel.addView(speedView)
+
               val p = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -206,55 +270,38 @@ jobs:
                 PixelFormat.TRANSLUCENT
               ).apply {
                 gravity = Gravity.TOP or Gravity.END
-                x = 12; y = 260
+                x = 12; y = 220
               }
-              b.setOnTouchListener { v, e ->
+              // Перетаскивание за заголовок панели.
+              title.setOnTouchListener { v, e ->
                 when (e.action) {
                   MotionEvent.ACTION_DOWN -> {
                     downX = e.rawX; downY = e.rawY
-                    downAt = android.os.SystemClock.elapsedRealtime()
                     startX = p.x; startY = p.y
                     true
                   }
                   MotionEvent.ACTION_MOVE -> {
-                    val dx = (downX - e.rawX).toInt()
-                    val dy = (e.rawY - downY).toInt()
-                    if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > 12) {
-                      p.x = (startX + dx).coerceAtLeast(0)
-                      p.y = (startY + dy).coerceAtLeast(0)
-                      wm.updateViewLayout(v, p)
-                    }
+                    p.x = (startX + (downX - e.rawX).toInt()).coerceAtLeast(0)
+                    p.y = (startY + (e.rawY - downY).toInt()).coerceAtLeast(0)
+                    wm.updateViewLayout(panel, p)
                     true
                   }
-                  MotionEvent.ACTION_UP -> {
-                    val moved = kotlin.math.abs(downX - e.rawX) + kotlin.math.abs(downY - e.rawY) > 18
-                    if (!moved) {
-                      val held = android.os.SystemClock.elapsedRealtime() - downAt
-                      if (held >= 600L) {
-                        speedIndex = (speedIndex + 1) % speeds.size
-                        label(if (running) "РАБОТАЕТ" else "ГОТОВ")
-                      } else {
-                        running = !running
-                        if (running) {
-                          label("ПОИСК…")
-                          scan()
-                        } else label("ПАУЗА")
-                      }
-                    }
-                    true
-                  }
-                  MotionEvent.ACTION_CANCEL -> true
-                  else -> false
+                  else -> true
                 }
               }
-              bubble = b
-              wm.addView(b, p)
+              bubble = panel
+              wm.addView(panel, p)
+              updatePanel("Готово")
             }
 
-            private fun label(s: String) {
-              val state = if (running) "ПАУЗА" else "СТАРТ"
-              bubble?.text = "VK CLEANER\\n$tapped\\n$state\\n${speedNames[speedIndex].uppercase(Locale.ROOT)}"
+            private fun updatePanel(message: String) {
+              counterView?.text = "Нажатий: $tapped"
+              statusView?.text = message
+              startButton?.text = if (running) "ПАУЗА" else "СТАРТ"
+              speedView?.text = "Скорость: ${speedNames[speedIndex]} • интервал ${speeds[speedIndex] / 1000.0} сек"
             }
+
+            private fun label(message: String) = updatePanel(message)
 
             override fun onAccessibilityEvent(event: AccessibilityEvent?) {
               if (!running || busy) return
@@ -270,7 +317,9 @@ jobs:
               if (!running || busy) return
               val root = rootInActiveWindow ?: run { label("НЕТ ЭКРАНА"); return }
               if (root.packageName?.toString() != "com.vkontakte.android") {
-                label("ОТКРОЙ VK"); return
+                running = false
+                label("Открой VK и список подписчиков")
+                return
               }
               val nodes = mutableListOf<AccessibilityNodeInfo>()
               val words = mutableListOf<String>()
@@ -278,7 +327,9 @@ jobs:
               val text = words.joinToString(" ").lowercase(Locale.ROOT)
               // В присланной записи видно заголовок «Подписчики» и число вверху списка.
               if (!text.contains("подписчики")) {
-                label("НЕ СПИСОК"); return
+                running = false
+                label("Открой именно экран «Подписчики»")
+                return
               }
 
               val dm = DisplayMetrics()
@@ -316,7 +367,8 @@ jobs:
 
               val point = rows.distinct().sortedBy { it.second }.firstOrNull()
               if (point == null) {
-                label("КРЕСТИК НЕ НАЙДЕН")
+                label("VK открыт, но крестик не найден в дереве доступности. Повтор через 3 сек.")
+                if (running) h.postDelayed({ scan() }, 3000L)
                 return
               }
               busy = true
@@ -336,7 +388,11 @@ jobs:
                   label("ОТМЕНЕНО")
                 }
               }, null)
-              if (!ok) { busy = false; label("ОШИБКА НАЖАТИЯ") }
+              if (!ok) {
+                busy = false
+                label("Не удалось отправить нажатие")
+                if (running) h.postDelayed({ scan() }, 3000L)
+              }
             }
 
             private fun rowDescription(node: AccessibilityNodeInfo): String {
