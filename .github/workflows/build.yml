@@ -3,6 +3,9 @@ name: Build VK Cleaner APK
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,13 +20,15 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
 
-      - name: Generate Android project
+      - name: Create Android project
         run: |
           mkdir -p app/src/main/java/com/vkcleaner
-          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/xml
 
           cat > settings.gradle <<'EOF'
           pluginManagement {
@@ -33,6 +38,7 @@ jobs:
                   gradlePluginPortal()
               }
           }
+
           dependencyResolutionManagement {
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories {
@@ -40,24 +46,22 @@ jobs:
                   mavenCentral()
               }
           }
+
           rootProject.name = "VKCleaner"
-          include(":app")
+          include ':app'
           EOF
 
           cat > build.gradle <<'EOF'
           plugins {
               id 'com.android.application' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
           }
-          EOF
-
-          cat > gradle.properties <<'EOF'
-          org.gradle.jvmargs=-Xmx2048m
-          android.useAndroidX=true
           EOF
 
           cat > app/build.gradle <<'EOF'
           plugins {
               id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
           }
 
           android {
@@ -67,169 +71,214 @@ jobs:
               defaultConfig {
                   applicationId 'com.vkcleaner'
                   minSdk 23
-                  targetSdk 32
+                  targetSdk 35
                   versionCode 1
                   versionName '1.0'
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = '17'
               }
           }
           EOF
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
               <application
-                  android:theme="@android:style/Theme.Material.NoActionBar"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
                   android:label="VK Cleaner"
                   android:allowBackup="false">
 
                   <activity
                       android:name=".MainActivity"
                       android:exported="true">
+
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
+
                   </activity>
 
                   <service
-                      android:name=".CleanerService"
+                      android:name=".VKService"
                       android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
-                      android:exported="true">
+                      android:exported="true"
+                      android:label="VK Cleaner">
+
                       <intent-filter>
                           <action android:name="android.accessibilityservice.AccessibilityService"/>
                       </intent-filter>
+
                       <meta-data
                           android:name="android.accessibilityservice"
                           android:resource="@xml/accessibility_config"/>
+
                   </service>
+
               </application>
           </manifest>
           EOF
 
-          mkdir -p app/src/main/res/xml
-
           cat > app/src/main/res/xml/accessibility_config.xml <<'EOF'
           <accessibility-service
               xmlns:android="http://schemas.android.com/apk/res/android"
-              android:accessibilityEventTypes="typeWindowContentChanged|typeWindowStateChanged"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewScrolled"
               android:accessibilityFeedbackType="feedbackGeneric"
-              android:notificationTimeout="500"
+              android:accessibilityFlags="flagReportViewIds"
               android:canRetrieveWindowContent="true"
-              android:description="@string/service_description"/>
+              android:notificationTimeout="300"/>
           EOF
 
-          cat > app/src/main/res/values/strings.xml <<'EOF'
-          <resources>
-              <string name="service_description">Проверка элементов списка подписчиков VK</string>
-          </resources>
-          EOF
+          cat > app/src/main/java/com/vkcleaner/MainActivity.kt <<'EOF'
+          package com.vkcleaner
 
-          cat > app/src/main/java/com/vkcleaner/MainActivity.java <<'EOF'
-          package com.vkcleaner;
+          import android.app.Activity
+          import android.os.Bundle
+          import android.content.Intent
+          import android.provider.Settings
+          import android.widget.*
 
-          import android.app.Activity;
-          import android.os.Bundle;
-          import android.content.Intent;
-          import android.provider.Settings;
-          import android.widget.*;
+          class MainActivity : Activity() {
 
-          public class MainActivity extends Activity {
-              @Override
-              public void onCreate(Bundle b) {
-                  super.onCreate(b);
+              private lateinit var result: TextView
 
-                  LinearLayout layout = new LinearLayout(this);
-                  layout.setOrientation(1);
-                  layout.setPadding(30, 50, 30, 30);
-                  layout.setBackgroundColor(0xFF171717);
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
 
-                  TextView title = new TextView(this);
-                  title.setText("VK CLEANER");
-                  title.setTextSize(28);
-                  title.setTextColor(0xFFFFFFFF);
-                  layout.addView(title);
+                  val layout = LinearLayout(this)
+                  layout.orientation = LinearLayout.VERTICAL
+                  layout.setPadding(25, 35, 25, 25)
 
-                  TextView info = new TextView(this);
-                  info.setText(
-                      "Проверка кнопки удаления подписчиков\n\n" +
-                      "Автоматическое удаление пока выключено."
-                  );
-                  info.setTextSize(17);
-                  info.setTextColor(0xFFFFFFFF);
-                  layout.addView(info);
+                  val title = TextView(this)
+                  title.text = "VK CLEANER"
+                  title.textSize = 28f
 
-                  Button settings = new Button(this);
-                  settings.setText("Включить специальные возможности");
-                  settings.setOnClickListener(v ->
-                      startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                  );
-                  layout.addView(settings);
+                  val info = TextView(this)
+                  info.text = "\nАнализ списка подписчиков VK\n"
 
-                  Button vk = new Button(this);
-                  vk.setText("Открыть VK");
-                  vk.setOnClickListener(v -> {
-                      Intent i = getPackageManager()
-                          .getLaunchIntentForPackage("com.vkontakte.android");
-                      if (i != null) startActivity(i);
-                  });
-                  layout.addView(vk);
+                  val settings = Button(this)
+                  settings.text = "Включить специальные возможности"
 
-                  setContentView(layout);
+                  settings.setOnClickListener {
+                      startActivity(
+                          Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                      )
+                  }
+
+                  val refresh = Button(this)
+                  refresh.text = "Обновить результаты"
+
+                  result = TextView(this)
+                  result.textSize = 15f
+
+                  refresh.setOnClickListener {
+                      showResults()
+                  }
+
+                  layout.addView(title)
+                  layout.addView(info)
+                  layout.addView(settings)
+                  layout.addView(refresh)
+                  layout.addView(result)
+
+                  setContentView(layout)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  showResults()
+              }
+
+              private fun showResults() {
+                  val prefs = getSharedPreferences("scan", MODE_PRIVATE)
+                  val data = prefs.getString("last_scan", "")
+
+                  result.text = "\nОбнаруженные элементы:\n\n" +
+                      if (data.isNullOrEmpty()) {
+                          "Пока нет данных.\nОткрой VK и список подписчиков."
+                      } else {
+                          data
+                      }
               }
           }
           EOF
 
-          cat > app/src/main/java/com/vkcleaner/CleanerService.java <<'EOF'
-          package com.vkcleaner;
+          cat > app/src/main/java/com/vkcleaner/VKService.kt <<'EOF'
+          package com.vkcleaner
 
-          import android.accessibilityservice.AccessibilityService;
-          import android.view.accessibility.AccessibilityEvent;
-          import android.view.accessibility.AccessibilityNodeInfo;
-          import android.util.Log;
+          import android.accessibilityservice.AccessibilityService
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
 
-          public class CleanerService extends AccessibilityService {
+          class VKService : AccessibilityService() {
 
-              @Override
-              public void onAccessibilityEvent(AccessibilityEvent event) {
-                  if (event == null) return;
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {
 
-                  AccessibilityNodeInfo root = getRootInActiveWindow();
-                  if (root == null) return;
+                  val root = rootInActiveWindow ?: return
 
-                  inspect(root);
+                  val lines = mutableListOf<String>()
+
+                  scan(root, lines, 0)
+
+                  val result = lines
+                      .distinct()
+                      .take(100)
+                      .joinToString("\n")
+                      .take(6000)
+
+                  getSharedPreferences("scan", MODE_PRIVATE)
+                      .edit()
+                      .putString("last_scan", result)
+                      .apply()
               }
 
-              private void inspect(AccessibilityNodeInfo node) {
-                  if (node == null) return;
+              private fun scan(
+                  node: AccessibilityNodeInfo,
+                  lines: MutableList<String>,
+                  depth: Int
+              ) {
+                  if (depth > 20) return
 
-                  CharSequence text = node.getText();
-                  CharSequence desc = node.getContentDescription();
+                  val text = node.text?.toString()?.trim()
+                  val description = node.contentDescription?.toString()?.trim()
 
-                  String value = "";
-                  if (text != null) value += text.toString();
-                  if (desc != null) value += " " + desc.toString();
+                  if (!text.isNullOrEmpty()) {
+                      val marker = if (node.isClickable) {
+                          " [НАЖИМАЕМЫЙ]"
+                      } else {
+                          ""
+                      }
 
-                  if (value.toLowerCase().contains("удалить")) {
-                      Log.i("VKCleaner", "Найден элемент: " + value);
+                      lines.add(text + marker)
                   }
 
-                  for (int i = 0; i < node.getChildCount(); i++) {
-                      inspect(node.getChild(i));
+                  if (!description.isNullOrEmpty()) {
+                      lines.add(description)
+                  }
+
+                  for (i in 0 until node.childCount) {
+                      val child = node.getChild(i) ?: continue
+                      scan(child, lines, depth + 1)
                   }
               }
 
-              @Override
-              public void onInterrupt() {
-                  Log.i("VKCleaner", "Служба остановлена");
+              override fun onInterrupt() {
               }
           }
           EOF
 
       - name: Build APK
-        run: |
-          gradle assembleDebug
+        run: gradle assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: VK-Cleaner-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/app-debug.apk 
