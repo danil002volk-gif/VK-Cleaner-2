@@ -53,8 +53,8 @@ jobs:
               applicationId 'com.vkcleaner'
               minSdk 26
               targetSdk 32
-              versionCode 5
-              versionName '2.1-fast-training'
+              versionCode 6
+              versionName '2.2-row-aware-fast'
             }
             compileOptions {
               sourceCompatibility JavaVersion.VERSION_17
@@ -169,7 +169,7 @@ jobs:
             override fun onServiceConnected(){ super.onServiceConnected(); wm=getSystemService(WINDOW_SERVICE) as WindowManager; showPanel() }
             private fun showPanel(){ if(panel!=null)return
               val p=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(12,8,12,8);setBackgroundColor(Color.rgb(25,65,120))}
-              p.addView(TextView(this).apply{text="VK CLEANER 2.0";setTextColor(-1);textSize=16f;gravity=Gravity.CENTER})
+              p.addView(TextView(this).apply{text="VK CLEANER 2.2";setTextColor(-1);textSize=16f;gravity=Gravity.CENTER})
               countView=TextView(this).apply{text="Нажатий: 0";setTextColor(-1);textSize=20f;gravity=Gravity.CENTER}; p.addView(countView)
               status=TextView(this).apply{text="Сначала обучение";setTextColor(-1);gravity=Gravity.CENTER};p.addView(status)
               p.addView(Button(this).apply{text="ОБУЧИТЬ";setOnClickListener{capture(true)}})
@@ -222,43 +222,113 @@ jobs:
             private fun match(screen:Bitmap){
               val prefs=getSharedPreferences("vkcleaner",0)
               if(!prefs.getBoolean("trained",false)){busy=false;running=false;say("Нажми ОБУЧИТЬ и отметь крестик");return}
-              val templ=BitmapFactory.decodeFile(File(filesDir,"cross-template.png").absolutePath)
+              val templateFile=File(filesDir,"cross-template.png")
+              val templ=BitmapFactory.decodeFile(templateFile.absolutePath)
               if(templ==null){busy=false;running=false;say("Нет образца — обучи заново");return}
               val tw=templ.width; val th=templ.height; val sw=screen.width; val sh=screen.height
-              if(tw<=0||th<=0||tw>=sw||th>=sh){templ.recycle();busy=false;running=false;say("Неверный образец — обучи заново");return}
-              // Ищем только в узкой правой полосе, где на экране VK находятся крестики строк.
-              val sx=(sw*0.78f).toInt().coerceAtLeast(0); val ex=(sw*0.985f).toInt().coerceAtMost(sw-tw)
-              val sy=(sh*0.15f).toInt().coerceAtLeast(0); val ey=(sh*0.92f).toInt().coerceAtMost(sh-th)
-              val screenPx=IntArray(sw*sh); screen.getPixels(screenPx,0,sw,0,0,sw,sh)
-              val templPx=IntArray(tw*th); templ.getPixels(templPx,0,tw,0,0,tw,th)
-              fun score(x:Int,y:Int,templateStep:Int):Double {
-                var diff=0.0; var n=0
-                var ty=0
-                while(ty<th){ var tx=0; while(tx<tw){
-                  val a=screenPx[(y+ty)*sw+x+tx]; val b=templPx[ty*tw+tx]
-                  val ag=(Color.red(a)+Color.green(a)+Color.blue(a))/3
-                  val bg=(Color.red(b)+Color.green(b)+Color.blue(b))/3
-                  diff+=abs(ag-bg); n++; tx+=templateStep
-                }; ty+=templateStep }
-                return if(n==0) 255.0 else diff/n
+              if(tw<12||th<12||tw>48||th>48||tw>=sw||th>=sh){
+                templ.recycle();busy=false;running=false;say("Неверный образец. Обучи заново");return
               }
-              var best=Double.MAX_VALUE; var bx=-1; var by=-1
-              // Быстрый грубый проход: крупный шаг по экрану и по образцу.
-              var y=sy
-              while(y<=ey){ var x=sx; while(x<=ex){ val d=score(x,y,4); if(d<best){best=d;bx=x;by=y}; x+=5 }; y+=5 }
-              // Точный проход только вокруг лучшего кандидата.
-              if(bx>=0){
-                val cx=bx; val cy=by; best=Double.MAX_VALUE
-                var ry=(cy-5).coerceAtLeast(sy)
-                while(ry<=(cy+5).coerceAtMost(ey)){ var rx=(cx-5).coerceAtLeast(sx); while(rx<=(cx+5).coerceAtMost(ex)){ val d=score(rx,ry,2); if(d<best){best=d;bx=rx;by=ry}; rx++ }; ry++ }
+
+              // Берём Y-координаты именно текстовых строк списка, а не ищем крестик
+              // в произвольной точке правой части экрана.
+              val rowYs=mutableListOf<Int>()
+              val excluded=setOf("подписчики","подписчик","назад","поиск","голосовой поиск","добавить","скрыть","сообщение")
+              fun collectRows(node:android.view.accessibility.AccessibilityNodeInfo?,depth:Int){
+                if(node==null||depth>22)return
+                val label=(node.text?.toString() ?: node.contentDescription?.toString() ?: "").trim()
+                val bounds=Rect()
+                node.getBoundsInScreen(bounds)
+                val normalized=label.lowercase()
+                if(label.length>=2 && normalized !in excluded &&
+                  !normalized.contains("подписчик") && !normalized.contains("поиск") &&
+                  bounds.centerY()>sh*0.15 && bounds.centerY()<sh*0.92 &&
+                  bounds.centerX()<sw*0.78 && bounds.width()>8){
+                  rowYs.add(bounds.centerY())
+                }
+                for(i in 0 until node.childCount) collectRows(node.getChild(i),depth+1)
+              }
+              collectRows(rootInActiveWindow,0)
+              val rows=rowYs.sorted().fold(mutableListOf<Int>()){ acc,y ->
+                if(acc.isEmpty() || y-acc.last()>18) acc.add(y)
+                acc
+              }
+              if(rows.isEmpty()){
+                templ.recycle();busy=false;say("Не вижу строк подписчиков");if(running)handler.postDelayed(scanRun,900);return
+              }
+
+              val pixels=IntArray(sw*sh)
+              screen.getPixels(pixels,0,sw,0,0,sw,sh)
+              val tp=IntArray(tw*th)
+              templ.getPixels(tp,0,tw,0,0,tw,th)
+              val xStart=(sw*0.78f).toInt().coerceAtLeast(0)
+              val xEnd=(sw*0.985f).toInt().coerceAtMost(sw-tw)
+              fun score(x:Int,y:Int):Double{
+                var diff=0.0;var n=0
+                var yy=0
+                while(yy<th){
+                  var xx=0
+                  while(xx<tw){
+                    val a=pixels[(y+yy)*sw+x+xx]
+                    val b=tp[yy*tw+xx]
+                    // RGB-сравнение лучше отличает крестик от похожих по яркости иконок.
+                    diff += abs(Color.red(a)-Color.red(b))*0.30 +
+                            abs(Color.green(a)-Color.green(b))*0.59 +
+                            abs(Color.blue(a)-Color.blue(b))*0.11
+                    n++;xx+=2
+                  }
+                  yy+=2
+                }
+                return if(n==0)255.0 else diff/n
+              }
+
+              var best=Double.MAX_VALUE
+              var bestX=-1
+              var bestY=-1
+              // Проверяем только узкую полосу справа и только на высоте реальных строк.
+              // Кандидаты перебираются сверху вниз, чтобы не попасть в кнопки шапки/поиска.
+              for(rowY in rows){
+                val yStart=(rowY-th/2-7).coerceAtLeast((sh*0.15f).toInt())
+                val yEnd=(rowY-th/2+7).coerceAtMost(sh-th)
+                var localBest=Double.MAX_VALUE
+                var localX=-1
+                var localY=-1
+                var y=yStart
+                while(y<=yEnd){
+                  var x=xStart
+                  while(x<=xEnd){
+                    val d=score(x,y)
+                    if(d<localBest){localBest=d;localX=x;localY=y}
+                    x+=2
+                  }
+                  y+=2
+                }
+                // Порог намеренно строгий: сомнительную строку пропускаем, а не нажимаем.
+                if(localX>=0 && localBest<23.0 && localBest<best){
+                  best=localBest;bestX=localX;bestY=localY
+                }
               }
               templ.recycle()
-              if(bx<0||best>34.0){busy=false;say("Крестик не распознан (${best.toInt()}); проверь образец"); if(running)handler.postDelayed(scanRun,1600);return}
-              val path=Path().apply{moveTo(bx+tw/2f,by+th/2f)}
-              val gesture=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,60)).build()
+              if(bestX<0){
+                busy=false;say("Крестик не найден уверенно — пропускаю")
+                if(running)handler.postDelayed(scanRun,650)
+                return
+              }
+
+              val tapX=bestX+tw/2f
+              val tapY=bestY+th/2f
+              val path=Path().apply{moveTo(tapX,tapY)}
+              val gesture=GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path,0,55)).build()
               dispatchGesture(gesture,object:GestureResultCallback(){
-                override fun onCompleted(gesture:GestureDescription?){count++;busy=false;say("Нажатие отправлено; обновляю экран"); if(running)handler.postDelayed(scanRun,speed)}
-                override fun onCancelled(gesture:GestureDescription?){busy=false;say("Нажатие отменено");if(running)handler.postDelayed(scanRun,1600)}
+                override fun onCompleted(gesture:GestureDescription?){
+                  count++;busy=false;say("Нажатие отправлено; проверяю обновление")
+                  if(running)handler.postDelayed(scanRun,speed)
+                }
+                override fun onCancelled(gesture:GestureDescription?){
+                  busy=false;say("Нажатие отменено")
+                  if(running)handler.postDelayed(scanRun,900)
+                }
               },null)
             }
             override fun onInterrupt(){running=false;say("Остановлено")}
@@ -274,3 +344,4 @@ jobs:
           name: VK-Cleaner-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+ 
