@@ -3,34 +3,495 @@ name: Build VK Cleaner APK
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Download project
-        uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v7
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - name: Set up Java
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
 
-      - name: Setup Android
-        uses: android-actions/setup-android@v3
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
 
-      - name: Setup Gradle
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.9
+          gradle-version: '8.9'
 
-      - name: Build APK
-        run: gradle assembleDebug
+      - name: Create Android project
+        shell: bash
+        run: |
+          mkdir -p app/src/main/java/com/vkcleaner
+          mkdir -p app/src/main/res/xml
 
-      - name: Save APK
-        uses: actions/upload-artifact@v4
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "VKCleaner"
+          include(":app")
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+
+          android {
+              namespace 'com.vkcleaner'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.vkcleaner'
+                  minSdk 23
+                  targetSdk 35
+                  versionCode 2
+                  versionName '1.1'
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:allowBackup="false"
+                  android:label="VK Cleaner"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".VKService"
+                      android:label="VK Cleaner"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_config" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/xml/accessibility_config.xml <<'EOF'
+          <accessibility-service
+              xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewScrolled|typeNotificationStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
+              android:canRetrieveWindowContent="true"
+              android:notificationTimeout="250"
+              android:description="@string/accessibility_description" />
+          EOF
+
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="accessibility_description">Находит только явно подписанную кнопку удаления подписчика на странице подписчиков VK. Если назначение кнопки неясно, ничего не нажимает.</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/java/com/vkcleaner/MainActivity.kt <<'EOF'
+          package com.vkcleaner
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.Settings
+          import android.view.ViewGroup
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+              private val prefs by lazy { getSharedPreferences("cleaner", MODE_PRIVATE) }
+              private val handler = Handler(Looper.getMainLooper())
+              private lateinit var status: TextView
+              private lateinit var counter: TextView
+
+              private val refresh = object : Runnable {
+                  override fun run() {
+                      showState()
+                      handler.postDelayed(this, 700)
+                  }
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val page = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(28, 32, 28, 24)
+                  }
+
+                  val scroll = ScrollView(this)
+                  scroll.addView(page)
+
+                  page.addView(TextView(this).apply {
+                      text = "VK CLEANER"
+                      textSize = 28f
+                  })
+
+                  page.addView(TextView(this).apply {
+                      text = "\nАвтоматизация удаления подписчиков VK\n"
+                      textSize = 17f
+                  })
+
+                  page.addView(TextView(this).apply {
+                      text = "Перед запуском открой в официальном приложении VK именно список «Подписчики». Сервис нажимает только на элемент, у которого доступная подпись явно означает «удалить подписчика». Если VK не сообщает назначение крестика, приложение остановится и ничего не нажмёт.\n"
+                      textSize = 14f
+                  })
+
+                  addButton(page, "1. Открыть настройки специальных возможностей") {
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  }
+
+                  addButton(page, "2. СТАРТ") {
+                      prefs.edit()
+                          .putBoolean("running", true)
+                          .putBoolean("paused", false)
+                          .putString("status", "Ожидаю страницу подписчиков VK…")
+                          .apply()
+                      showState()
+                  }
+
+                  addButton(page, "ПАУЗА") {
+                      prefs.edit()
+                          .putBoolean("paused", true)
+                          .putString("status", "Пауза")
+                          .apply()
+                      showState()
+                  }
+
+                  addButton(page, "ПРОДОЛЖИТЬ") {
+                      prefs.edit()
+                          .putBoolean("running", true)
+                          .putBoolean("paused", false)
+                          .putString("status", "Продолжаю. Проверяю страницу…")
+                          .apply()
+                      showState()
+                  }
+
+                  addButton(page, "СТОП") {
+                      prefs.edit()
+                          .putBoolean("running", false)
+                          .putBoolean("paused", false)
+                          .putString("status", "Остановлено пользователем")
+                          .apply()
+                      showState()
+                  }
+
+                  counter = TextView(this).apply {
+                      textSize = 17f
+                      setPadding(0, 24, 0, 8)
+                  }
+                  page.addView(counter)
+
+                  status = TextView(this).apply {
+                      textSize = 15f
+                      setPadding(0, 8, 0, 20)
+                  }
+                  page.addView(status)
+
+                  page.addView(TextView(this).apply {
+                      text = "Важно: сначала проверь работу на небольшом количестве подписчиков. Не переключайся на другие приложения во время автоматизации. Для полной остановки нажми СТОП или отключи службу в настройках Android."
+                      textSize = 13f
+                  })
+
+                  setContentView(scroll)
+                  showState()
+              }
+
+              private fun addButton(parent: LinearLayout, label: String, action: () -> Unit) {
+                  val button = Button(this).apply {
+                      text = label
+                      isAllCaps = false
+                      setOnClickListener { action() }
+                  }
+                  parent.addView(
+                      button,
+                      LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT
+                      )
+                  )
+              }
+
+              private fun showState() {
+                  if (!::status.isInitialized) return
+                  counter.text = "Удалений за этот запуск: ${prefs.getInt("count", 0)}"
+                  status.text = "Состояние: ${prefs.getString("status", "Готово. Включи службу и открой VK.")}"
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  handler.removeCallbacks(refresh)
+                  handler.post(refresh)
+              }
+
+              override fun onPause() {
+                  handler.removeCallbacks(refresh)
+                  super.onPause()
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/vkcleaner/VKService.kt <<'EOF'
+          package com.vkcleaner
+
+          import android.accessibilityservice.AccessibilityService
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
+          import java.util.Locale
+
+          class VKService : AccessibilityService() {
+              private val handler = Handler(Looper.getMainLooper())
+              private var busy = false
+              private var misses = 0
+              private var lastClickAt = 0L
+
+              private val delayedScan = Runnable {
+                  busy = false
+                  scanAndMaybeClick()
+              }
+
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  setStatus("Служба включена. Открой список подписчиков VK.")
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+                  val p = prefs()
+                  if (!p.getBoolean("running", false) || p.getBoolean("paused", false) || busy) return
+
+                  val packageName = event?.packageName?.toString() ?: return
+                  if (!isAllowedPackage(packageName)) return
+
+                  if (SystemClock.elapsedRealtime() - lastClickAt < 900) return
+                  handler.removeCallbacks(scanRunnable)
+                  handler.postDelayed(scanRunnable, 300)
+              }
+
+              private val scanRunnable = Runnable {
+                  scanAndMaybeClick()
+              }
+
+              private fun isAllowedPackage(packageName: String): Boolean {
+                  val p = packageName.lowercase(Locale.ROOT)
+                  return p == "com.vkontakte.android" ||
+                      p.startsWith("com.vk.") ||
+                      p == "com.android.chrome" ||
+                      p == "com.brave.browser"
+              }
+
+              private fun scanAndMaybeClick() {
+                  val p = prefs()
+                  if (!p.getBoolean("running", false) || p.getBoolean("paused", false) || busy) return
+
+                  val root = rootInActiveWindow ?: run {
+                      setStatus("Не вижу активное окно. Открой список подписчиков VK.")
+                      return
+                  }
+
+                  val packageName = root.packageName?.toString() ?: ""
+                  if (!isAllowedPackage(packageName)) {
+                      setStatus("Открой VK и перейди на страницу «Подписчики».")
+                      return
+                  }
+
+                  val allNodes = mutableListOf<AccessibilityNodeInfo>()
+                  val pageWords = mutableListOf<String>()
+                  collect(root, allNodes, pageWords, 0)
+
+                  val pageText = pageWords.joinToString(" ").lowercase(Locale.ROOT)
+                  val isFollowersPage =
+                      pageText.contains("подписчик") ||
+                      pageText.contains("followers")
+
+                  if (!isFollowersPage) {
+                      setStatus("Не подтверждена страница подписчиков. Ничего не нажимаю.")
+                      return
+                  }
+
+                  val candidates = allNodes
+                      .filter { node ->
+                          node.isVisibleToUser && hasExplicitRemoveFollowerLabel(node)
+                      }
+                      .distinctBy { node ->
+                          val r = android.graphics.Rect()
+                          node.getBoundsInScreen(r)
+                          "${r.left}:${r.top}:${r.right}:${r.bottom}"
+                      }
+                      .sortedBy { node ->
+                          val r = android.graphics.Rect()
+                          node.getBoundsInScreen(r)
+                          r.top
+                      }
+
+                  if (candidates.isEmpty()) {
+                      misses++
+                      setStatus(
+                          "Не нашёл однозначно подписанную кнопку «удалить подписчика». " +
+                          "Ничего не нажато. Возможно, у крестика нет текстовой подписи."
+                      )
+                      if (misses >= 8) {
+                          p.edit().putBoolean("running", false).apply()
+                          setStatus("Остановлено: безопасно распознать кнопку удаления не удалось.")
+                      } else {
+                          handler.removeCallbacks(scanRunnable)
+                          handler.postDelayed(scanRunnable, 1300)
+                      }
+                      return
+                  }
+
+                  misses = 0
+                  val target = candidates.first()
+                  val clickable = findClickableAncestor(target) ?: target
+
+                  busy = true
+                  val clicked = clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                  if (clicked) {
+                      lastClickAt = SystemClock.elapsedRealtime()
+                      val count = p.getInt("count", 0) + 1
+                      p.edit().putInt("count", count).apply()
+                      setStatus("Нажата явно обозначенная кнопка удаления. Жду обновления списка…")
+                      handler.removeCallbacks(delayedScan)
+                      handler.postDelayed(delayedScan, 1600)
+                  } else {
+                      busy = false
+                      p.edit()
+                          .putBoolean("running", false)
+                          .putString("status", "VK не принял нажатие. Автоматизация остановлена.")
+                          .apply()
+                  }
+              }
+
+              private fun collect(
+                  node: AccessibilityNodeInfo,
+                  nodes: MutableList<AccessibilityNodeInfo>,
+                  words: MutableList<String>,
+                  depth: Int
+              ) {
+                  if (depth > 24 || nodes.size > 700) return
+
+                  nodes.add(node)
+                  node.text?.toString()?.takeIf { it.isNotBlank() }?.let { words.add(it) }
+                  node.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { words.add(it) }
+
+                  for (i in 0 until node.childCount) {
+                      val child = node.getChild(i) ?: continue
+                      collect(child, nodes, words, depth + 1)
+                  }
+              }
+
+              private fun hasExplicitRemoveFollowerLabel(node: AccessibilityNodeInfo): Boolean {
+                  val label = listOfNotNull(
+                      node.text?.toString(),
+                      node.contentDescription?.toString(),
+                      node.viewIdResourceName
+                  ).joinToString(" ").lowercase(Locale.ROOT)
+
+                  if (label.contains("добав") || label.contains("add") || label.contains("друг")) {
+                      return false
+                  }
+
+                  val russian = label.contains("удал") && label.contains("подписчик")
+                  val english = label.contains("remove") && label.contains("follower")
+                  return russian || english
+              }
+
+              private fun findClickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+                  var current: AccessibilityNodeInfo? = node
+                  var depth = 0
+                  while (current != null && depth < 6) {
+                      if (current.isClickable) return current
+                      current = current.parent
+                      depth++
+                  }
+                  return null
+              }
+
+              private fun prefs() = getSharedPreferences("cleaner", MODE_PRIVATE)
+
+              private fun setStatus(value: String) {
+                  prefs().edit().putString("status", value).apply()
+              }
+
+              override fun onInterrupt() {
+                  busy = false
+                  setStatus("Служба прервана Android.")
+              }
+
+              override fun onDestroy() {
+                  handler.removeCallbacksAndMessages(null)
+                  super.onDestroy()
+              }
+          }
+          EOF
+
+      - name: Build debug APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v5
         with:
           name: VK-Cleaner-APK
-          path: app/build/outputs/apk/debug/*.apk
- 
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
