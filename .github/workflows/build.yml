@@ -177,7 +177,7 @@ jobs:
                 setBackgroundColor(Color.rgb(25,65,120))
                 alpha=0.88f
               }
-              val dragHandle=TextView(this).apply{text="VK CLEANER 2.6 · ПЕРЕТАЩИ МЕНЯ";setTextColor(-1);textSize=13f;gravity=Gravity.CENTER;setPadding(5,7,5,7)}
+              val dragHandle=TextView(this).apply{text="VK CLEANER 2.7 · ПЕРЕТАЩИ МЕНЯ";setTextColor(-1);textSize=13f;gravity=Gravity.CENTER;setPadding(5,7,5,7)}
               p.addView(dragHandle)
               dragHandle.setOnTouchListener { v,event ->
                 val lp=(p.layoutParams as? WindowManager.LayoutParams) ?: return@setOnTouchListener false
@@ -330,9 +330,9 @@ jobs:
 
               // Search only in the right-side action column and in a narrow
               // band around each detected row center.
-              val xStart=(sw*0.80f).toInt().coerceAtLeast(0)
+              val xStart=(sw*0.76f).toInt().coerceAtLeast(0)
               val xEnd=(sw*0.995f).toInt().coerceAtMost(sw-tw)
-              val radiusY=maxOf(5,(pitch*0.18f).toInt())
+              val radiusY=maxOf(th/2+4,(pitch*0.46f).toInt())
               fun score(x:Int,y:Int):Double{
                 var total=0.0
                 var n=0
@@ -378,7 +378,7 @@ jobs:
                   }
                   y+=2
                 }
-                val limit=if(speedMode==5) 11.0 else 17.0
+                val limit=if(speedMode==5) 34.0 else 43.0
                 // Require a clear best match inside this row. If the best and
                 // runner-up are almost tied, the image is ambiguous: skip it.
                 val distinct=(second==Double.MAX_VALUE || second-best>=0.8)
@@ -410,6 +410,7 @@ jobs:
               busy=true
               handler.postDelayed({
                 if(!running){busy=false;return@postDelayed}
+                panel?.visibility=View.INVISIBLE
                 takeScreenshot(Display.DEFAULT_DISPLAY,mainExecutor,object:TakeScreenshotCallback{
                   override fun onSuccess(result:ScreenshotResult){
                     var check:Bitmap?=null
@@ -438,8 +439,8 @@ jobs:
                         };yy+=stride}
                         return if(n==0)255.0 else sum/n
                       }
-                      val xRange=maxOf(6,(sw*0.012f).toInt())
-                      val yRange=maxOf(6,(sh*0.012f).toInt())
+                      val xRange=maxOf(10,(sw*0.025f).toInt())
+                      val yRange=maxOf(th/2+6,(sh*0.025f).toInt())
                       var verify=Double.MAX_VALUE
                       var vx=-1;var vy=-1
                       var yy=(targetY-yRange).coerceAtLeast(0)
@@ -452,7 +453,7 @@ jobs:
                         }
                         yy+=2
                       }
-                      val verifyLimit=if(speedMode==5)11.0 else 17.0
+                      val verifyLimit=if(speedMode==5)34.0 else 43.0
                       if(vx<0 || verify>=verifyLimit){
                         busy=false;say("Строка сдвинулась — пересканирую")
                         if(running)handler.postDelayed(scanRun,500)
@@ -465,6 +466,7 @@ jobs:
                       dispatchGesture(gesture,object:GestureResultCallback(){
                         override fun onCompleted(gesture:GestureDescription?){
                           lastTapAt=SystemClock.uptimeMillis()
+                          count++
                           busy=false
                           say("Нажатие отправлено; проверяю обновление списка")
                           // Re-scan from the top after each tap. Do not reuse
@@ -480,9 +482,10 @@ jobs:
                       try{result.hardwareBuffer.close()}catch(_:Throwable){}
                       busy=false;say("Повторный снимок не удался")
                       if(running)handler.postDelayed(scanRun,1000)
-                    }finally{if(check!=null&&!check.isRecycled)check.recycle()}
+                    }finally{if(check!=null&&!check.isRecycled)check.recycle();panel?.visibility=View.VISIBLE}
                   }
                   override fun onFailure(errorCode:Int){
+                    panel?.visibility=View.VISIBLE
                     busy=false;say("Повторная проверка не удалась ($errorCode)")
                     if(running)handler.postDelayed(scanRun,1200)
                   }
