@@ -94,7 +94,8 @@ jobs:
             android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
             android:canRetrieveWindowContent="true"
             android:canPerformGestures="true"
-            android:notificationTimeout="200"
+            android:canTakeScreenshot="true"
+            android:notificationTimeout="1200"
             android:description="@string/accessibility_description"/>
           EOF
           cat > app/src/main/res/values/strings.xml <<'EOF'
@@ -182,7 +183,19 @@ jobs:
             private val scanRun=Runnable{scan()}
             private fun capture(training:Boolean){ if(Build.VERSION.SDK_INT<30){say("Нужен Android 11+");return}; takeScreenshot(Display.DEFAULT_DISPLAY,mainExecutor,object:TakeScreenshotCallback{
               override fun onSuccess(result:ScreenshotResult){ try { val b=Bitmap.wrapHardwareBuffer(result.hardwareBuffer,result.colorSpace)!!.copy(Bitmap.Config.ARGB_8888,false);result.hardwareBuffer.close(); val f=File(cacheDir,"vk-screen.png");FileOutputStream(f).use{b.compress(Bitmap.CompressFormat.PNG,100,it)}; if(training){startActivity(Intent(this@CleanerService,TrainingActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("shot",f.absolutePath));say("Отметь центр крестика на снимке")} else match(b) }catch(t:Throwable){say("Ошибка снимка: ${t.message}")} }
-              override fun onFailure(errorCode:Int){say("Не удалось снять экран ($errorCode)")}
+              override fun onFailure(errorCode:Int){
+                val reason=when(errorCode){
+                  1 -> "внутренняя ошибка Android; проверь, что служба доступности VK Cleaner включена после переустановки"
+                  2 -> "Android не дал службе доступ к снимку экрана; выключи и снова включи службу доступности"
+                  3 -> "слишком частые снимки; повтор через 2 секунды"
+                  4 -> "экран недоступен"
+                  5 -> "окно недоступно"
+                  6 -> "экран защищён приложением"
+                  else -> "неизвестная ошибка Android"
+                }
+                say("Снимок не получен ($errorCode): $reason")
+                if(running) handler.postDelayed(scanRun,2200)
+              }
             }) }
             private fun scan(){ if(!running||busy)return; val root=rootInActiveWindow; val txt=StringBuilder(); fun walk(n:android.view.accessibility.AccessibilityNodeInfo?,d:Int){if(n==null||d>18)return;txt.append(n.text).append(' ').append(n.contentDescription).append(' ');for(i in 0 until n.childCount)walk(n.getChild(i),d+1)};walk(root,0); if(!txt.toString().contains("подписчик",true)){running=false;say("Открой экран «Подписчики»");return}; capture(false) }
             private fun match(screen:Bitmap){ val prefs=getSharedPreferences("vkcleaner",0); if(!prefs.getBoolean("trained",false)){running=false;say("Нажми ОБУЧИТЬ и отметь крестик");return}; val templ=BitmapFactory.decodeFile(File(filesDir,"cross-template.png").absolutePath) ?: run{running=false;say("Нет образца — обучи заново");return}; val tw=templ.width;val th=templ.height; val sx=(screen.width*0.68f).toInt(); val sy=(screen.height*0.20f).toInt(); val ex=screen.width-tw; val ey=screen.height-th
