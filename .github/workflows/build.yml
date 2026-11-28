@@ -170,19 +170,38 @@ jobs:
             private val handler=Handler(Looper.getMainLooper())
             override fun onServiceConnected(){ super.onServiceConnected(); wm=getSystemService(WINDOW_SERVICE) as WindowManager; showPanel() }
             private fun showPanel(){ if(panel!=null)return
-              val p=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(12,8,12,8);setBackgroundColor(Color.rgb(25,65,120))}
-              p.addView(TextView(this).apply{text="VK CLEANER 2.3";setTextColor(-1);textSize=16f;gravity=Gravity.CENTER})
-              countView=TextView(this).apply{text="Нажатий: 0";setTextColor(-1);textSize=20f;gravity=Gravity.CENTER}; p.addView(countView)
-              status=TextView(this).apply{text="Сначала обучение";setTextColor(-1);gravity=Gravity.CENTER};p.addView(status)
-              p.addView(Button(this).apply{text="ОБУЧИТЬ";setOnClickListener{capture(true)}})
-              p.addView(Button(this).apply{text="СТАРТ / ПАУЗА";setOnClickListener{running=!running; say(if(running)"Ищу крестик" else "Пауза"); if(running)scan()}})
-              p.addView(Button(this).apply{text="1 · Максимум";setOnClickListener{setSpeed(1)}})
-              p.addView(Button(this).apply{text="2 · Быстро";setOnClickListener{setSpeed(2)}})
-              p.addView(Button(this).apply{text="3 · Бережно";setOnClickListener{setSpeed(3)}})
-              p.addView(Button(this).apply{text="4 · Медленно — 3 сек";setOnClickListener{setSpeed(4)}})
-              p.addView(Button(this).apply{text="5 · Точно — 4 сек";setOnClickListener{setSpeed(5)}})
-              val lp=WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT).apply{gravity=Gravity.TOP or Gravity.END;x=10;y=180}
+              val p=LinearLayout(this).apply{
+                orientation=LinearLayout.VERTICAL
+                setPadding(5,4,5,4)
+                setBackgroundColor(Color.rgb(25,65,120))
+                alpha=0.88f
+              }
+              p.addView(TextView(this).apply{text="VK CLEANER 2.4";setTextColor(-1);textSize=12f;gravity=Gravity.CENTER})
+              countView=TextView(this).apply{text="Нажатий: 0";setTextColor(-1);textSize=13f;gravity=Gravity.CENTER}; p.addView(countView)
+              status=TextView(this).apply{text="Сначала обучение";setTextColor(-1);textSize=10f;gravity=Gravity.CENTER};p.addView(status)
+              p.addView(compactButton("ОБУЧИТЬ"){capture(true)})
+              p.addView(compactButton("СТАРТ / ПАУЗА"){running=!running; say(if(running)"Ищу крестик" else "Пауза"); if(running)scan()})
+              p.addView(compactButton("1 · Максимум"){setSpeed(1)})
+              p.addView(compactButton("2 · Быстро"){setSpeed(2)})
+              p.addView(compactButton("3 · Бережно"){setSpeed(3)})
+              p.addView(compactButton("4 · Медленно · 3с"){setSpeed(4)})
+              p.addView(compactButton("5 · Точно · 4с"){setSpeed(5)})
+              val lp=WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT).apply{
+                gravity=Gravity.BOTTOM or Gravity.START
+                x=8
+                y=8
+              }
               panel=p;wm.addView(p,lp)
+            }
+            private fun compactButton(label:String, action:()->Unit):Button = Button(this).apply{
+              text=label
+              textSize=10f
+              isAllCaps=false
+              minHeight=0
+              minimumHeight=0
+              setPadding(3,0,3,0)
+              layoutParams=LinearLayout.LayoutParams(112,30)
+              setOnClickListener{action()}
             }
             private fun setSpeed(mode:Int){
               speedMode=mode
