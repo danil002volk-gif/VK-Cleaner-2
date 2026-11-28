@@ -53,8 +53,8 @@ jobs:
               applicationId 'com.vkcleaner'
               minSdk 26
               targetSdk 32
-              versionCode 6
-              versionName '2.2-row-aware-fast'
+              versionCode 7
+              versionName '2.5-top-down-draggable'
             }
             compileOptions {
               sourceCompatibility JavaVersion.VERSION_17
@@ -167,16 +167,27 @@ jobs:
             private var running=false; private var busy=false; private var count=0
             private var speedMode=2; private var speed=700L; private var lastEventAt=0L
             private var lastTapAt=0L
+            private var dragStartX=0f; private var dragStartY=0f; private var panelStartX=0; private var panelStartY=0
             private val handler=Handler(Looper.getMainLooper())
             override fun onServiceConnected(){ super.onServiceConnected(); wm=getSystemService(WINDOW_SERVICE) as WindowManager; showPanel() }
             private fun showPanel(){ if(panel!=null)return
               val p=LinearLayout(this).apply{
                 orientation=LinearLayout.VERTICAL
-                setPadding(5,4,5,4)
+                setPadding(7,6,7,6)
                 setBackgroundColor(Color.rgb(25,65,120))
                 alpha=0.88f
               }
-              p.addView(TextView(this).apply{text="VK CLEANER 2.4";setTextColor(-1);textSize=12f;gravity=Gravity.CENTER})
+              val dragHandle=TextView(this).apply{text="VK CLEANER 2.5 · ПЕРЕТАЩИ МЕНЯ";setTextColor(-1);textSize=13f;gravity=Gravity.CENTER;setPadding(5,7,5,7)}
+              p.addView(dragHandle)
+              dragHandle.setOnTouchListener { v,event ->
+                val lp=(p.layoutParams as? WindowManager.LayoutParams) ?: return@setOnTouchListener false
+                when(event.action){
+                  MotionEvent.ACTION_DOWN -> { dragStartX=event.rawX; dragStartY=event.rawY; panelStartX=lp.x; panelStartY=lp.y; true }
+                  MotionEvent.ACTION_MOVE -> { lp.x=panelStartX+(event.rawX-dragStartX).toInt(); lp.y=panelStartY+(event.rawY-dragStartY).toInt(); try{wm.updateViewLayout(p,lp)}catch(_:Exception){}; true }
+                  MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
+                  else -> false
+                }
+              }
               countView=TextView(this).apply{text="Нажатий: 0";setTextColor(-1);textSize=13f;gravity=Gravity.CENTER}; p.addView(countView)
               status=TextView(this).apply{text="Сначала обучение";setTextColor(-1);textSize=10f;gravity=Gravity.CENTER};p.addView(status)
               p.addView(compactButton("ОБУЧИТЬ"){capture(true)})
@@ -187,9 +198,9 @@ jobs:
               p.addView(compactButton("4 · Медленно · 3с"){setSpeed(4)})
               p.addView(compactButton("5 · Точно · 4с"){setSpeed(5)})
               val lp=WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT).apply{
-                gravity=Gravity.BOTTOM or Gravity.START
+                gravity=Gravity.TOP or Gravity.START
                 x=8
-                y=8
+                y=140
               }
               panel=p;wm.addView(p,lp)
             }
@@ -200,7 +211,7 @@ jobs:
               minHeight=0
               minimumHeight=0
               setPadding(3,0,3,0)
-              layoutParams=LinearLayout.LayoutParams(112,30)
+              layoutParams=LinearLayout.LayoutParams(128,34)
               setOnClickListener{action()}
             }
             private fun setSpeed(mode:Int){
@@ -316,9 +327,9 @@ jobs:
               var best=Double.MAX_VALUE
               var bestX=-1
               var bestY=-1
-              // Проверяем только узкую полосу справа и только на высоте реальных строк.
-              // Кандидаты перебираются сверху вниз, чтобы не попасть в кнопки шапки/поиска.
-              for(rowY in rows){
+              // Строго сверху вниз: выбираем первое уверенное совпадение в верхней
+              // подходящей строке, а не глобально самое похожее совпадение внизу.
+              for(rowY in rows.sorted()){
                 val yStart=(rowY-th/2-7).coerceAtLeast((sh*0.15f).toInt())
                 val yEnd=(rowY-th/2+7).coerceAtMost(sh-th)
                 var localBest=Double.MAX_VALUE
@@ -336,8 +347,9 @@ jobs:
                 }
                 // Порог намеренно строгий: сомнительную строку пропускаем, а не нажимаем.
                 val threshold=if(speedMode==5) 14.0 else 23.0
-                if(localX>=0 && localBest<threshold && localBest<best){
+                if(localX>=0 && localBest<threshold){
                   best=localBest;bestX=localX;bestY=localY
+                  break // нашли крестик в самой верхней подходящей строке
                 }
               }
               templ.recycle()
