@@ -164,19 +164,30 @@ jobs:
           class CleanerService: AccessibilityService() {
             private lateinit var wm:WindowManager
             private var panel:LinearLayout?=null; private var status:TextView?=null; private var countView:TextView?=null
-            private var running=false; private var busy=false; private var count=0; private var speed=700L; private var lastEventAt=0L
+            private var running=false; private var busy=false; private var count=0
+            private var speedMode=2; private var speed=700L; private var lastEventAt=0L
+            private var lastTapAt=0L
             private val handler=Handler(Looper.getMainLooper())
             override fun onServiceConnected(){ super.onServiceConnected(); wm=getSystemService(WINDOW_SERVICE) as WindowManager; showPanel() }
             private fun showPanel(){ if(panel!=null)return
               val p=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(12,8,12,8);setBackgroundColor(Color.rgb(25,65,120))}
-              p.addView(TextView(this).apply{text="VK CLEANER 2.2";setTextColor(-1);textSize=16f;gravity=Gravity.CENTER})
+              p.addView(TextView(this).apply{text="VK CLEANER 2.3";setTextColor(-1);textSize=16f;gravity=Gravity.CENTER})
               countView=TextView(this).apply{text="Нажатий: 0";setTextColor(-1);textSize=20f;gravity=Gravity.CENTER}; p.addView(countView)
               status=TextView(this).apply{text="Сначала обучение";setTextColor(-1);gravity=Gravity.CENTER};p.addView(status)
               p.addView(Button(this).apply{text="ОБУЧИТЬ";setOnClickListener{capture(true)}})
               p.addView(Button(this).apply{text="СТАРТ / ПАУЗА";setOnClickListener{running=!running; say(if(running)"Ищу крестик" else "Пауза"); if(running)scan()}})
-              p.addView(Button(this).apply{text="Скорость: быстро";setOnClickListener{speed=if(speed==350L)700L else if(speed==700L)1200L else 350L; text="Скорость: ${if(speed==350L)"максимум" else if(speed==700L)"быстро" else "бережно"}"}})
+              p.addView(Button(this).apply{text="1 · Максимум";setOnClickListener{setSpeed(1)}})
+              p.addView(Button(this).apply{text="2 · Быстро";setOnClickListener{setSpeed(2)}})
+              p.addView(Button(this).apply{text="3 · Бережно";setOnClickListener{setSpeed(3)}})
+              p.addView(Button(this).apply{text="4 · Медленно — 3 сек";setOnClickListener{setSpeed(4)}})
+              p.addView(Button(this).apply{text="5 · Точно — 4 сек";setOnClickListener{setSpeed(5)}})
               val lp=WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT).apply{gravity=Gravity.TOP or Gravity.END;x=10;y=180}
               panel=p;wm.addView(p,lp)
+            }
+            private fun setSpeed(mode:Int){
+              speedMode=mode
+              speed=when(mode){1->350L;2->700L;3->1200L;4->3000L;else->4000L}
+              say("Режим $mode выбран · пауза ${speed/1000.0} сек")
             }
             private fun say(s:String){status?.text=s;countView?.text="Нажатий: $count"}
             override fun onAccessibilityEvent(e:AccessibilityEvent?){ val now=SystemClock.uptimeMillis(); if(running && !busy && now-lastEventAt>900L) { lastEventAt=now; handler.removeCallbacks(scanRun);handler.postDelayed(scanRun,250) } }
@@ -271,13 +282,14 @@ jobs:
                   while(xx<tw){
                     val a=pixels[(y+yy)*sw+x+xx]
                     val b=tp[yy*tw+xx]
-                    // RGB-сравнение лучше отличает крестик от похожих по яркости иконок.
+                    // Режим 5 сравнивает каждый пиксель; остальные используют прореживание.
                     diff += abs(Color.red(a)-Color.red(b))*0.30 +
                             abs(Color.green(a)-Color.green(b))*0.59 +
                             abs(Color.blue(a)-Color.blue(b))*0.11
-                    n++;xx+=2
+                    n++
+                    xx += if(speedMode==5) 1 else 2
                   }
-                  yy+=2
+                  yy += if(speedMode==5) 1 else 2
                 }
                 return if(n==0)255.0 else diff/n
               }
@@ -304,7 +316,8 @@ jobs:
                   y+=2
                 }
                 // Порог намеренно строгий: сомнительную строку пропускаем, а не нажимаем.
-                if(localX>=0 && localBest<23.0 && localBest<best){
+                val threshold=if(speedMode==5) 14.0 else 23.0
+                if(localX>=0 && localBest<threshold && localBest<best){
                   best=localBest;bestX=localX;bestY=localY
                 }
               }
@@ -322,8 +335,13 @@ jobs:
                 .addStroke(GestureDescription.StrokeDescription(path,0,55)).build()
               dispatchGesture(gesture,object:GestureResultCallback(){
                 override fun onCompleted(gesture:GestureDescription?){
-                  count++;busy=false;say("Нажатие отправлено; проверяю обновление")
-                  if(running)handler.postDelayed(scanRun,speed)
+                  count++;lastTapAt=SystemClock.uptimeMillis()
+                  busy=false
+                  say("Нажатие отправлено; жду обновления списка")
+                  // После удаления верхней строки элементы VK могут сдвигаться.
+                  // Даем интерфейсу завершить анимацию до нового снимка.
+                  val settle=if(speedMode==5)650L else if(speedMode==4)450L else 250L
+                  if(running)handler.postDelayed(scanRun,maxOf(speed,settle))
                 }
                 override fun onCancelled(gesture:GestureDescription?){
                   busy=false;say("Нажатие отменено")
