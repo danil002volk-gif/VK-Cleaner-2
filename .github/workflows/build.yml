@@ -53,8 +53,8 @@ jobs:
               applicationId 'com.vkcleaner'
               minSdk 26
               targetSdk 32
-              versionCode 4
-              versionName '2.0-training'
+              versionCode 5
+              versionName '2.1-fast-training'
             }
             compileOptions {
               sourceCompatibility JavaVersion.VERSION_17
@@ -164,7 +164,7 @@ jobs:
           class CleanerService: AccessibilityService() {
             private lateinit var wm:WindowManager
             private var panel:LinearLayout?=null; private var status:TextView?=null; private var countView:TextView?=null
-            private var running=false; private var busy=false; private var count=0; private var speed=1800L
+            private var running=false; private var busy=false; private var count=0; private var speed=700L; private var lastEventAt=0L
             private val handler=Handler(Looper.getMainLooper())
             override fun onServiceConnected(){ super.onServiceConnected(); wm=getSystemService(WINDOW_SERVICE) as WindowManager; showPanel() }
             private fun showPanel(){ if(panel!=null)return
@@ -174,37 +174,92 @@ jobs:
               status=TextView(this).apply{text="Сначала обучение";setTextColor(-1);gravity=Gravity.CENTER};p.addView(status)
               p.addView(Button(this).apply{text="ОБУЧИТЬ";setOnClickListener{capture(true)}})
               p.addView(Button(this).apply{text="СТАРТ / ПАУЗА";setOnClickListener{running=!running; say(if(running)"Ищу крестик" else "Пауза"); if(running)scan()}})
-              p.addView(Button(this).apply{text="Скорость: медленно";setOnClickListener{speed=if(speed==2800L)1800L else if(speed==1800L)900L else 2800L; text="Скорость: ${if(speed==900L)"быстро" else if(speed==1800L)"средне" else "медленно"}"}})
+              p.addView(Button(this).apply{text="Скорость: быстро";setOnClickListener{speed=if(speed==350L)700L else if(speed==700L)1200L else 350L; text="Скорость: ${if(speed==350L)"максимум" else if(speed==700L)"быстро" else "бережно"}"}})
               val lp=WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT).apply{gravity=Gravity.TOP or Gravity.END;x=10;y=180}
               panel=p;wm.addView(p,lp)
             }
             private fun say(s:String){status?.text=s;countView?.text="Нажатий: $count"}
-            override fun onAccessibilityEvent(e:AccessibilityEvent?){ if(running && !busy) { handler.removeCallbacks(scanRun);handler.postDelayed(scanRun,500) } }
+            override fun onAccessibilityEvent(e:AccessibilityEvent?){ val now=SystemClock.uptimeMillis(); if(running && !busy && now-lastEventAt>900L) { lastEventAt=now; handler.removeCallbacks(scanRun);handler.postDelayed(scanRun,250) } }
             private val scanRun=Runnable{scan()}
-            private fun capture(training:Boolean){ if(Build.VERSION.SDK_INT<30){say("Нужен Android 11+");return}; takeScreenshot(Display.DEFAULT_DISPLAY,mainExecutor,object:TakeScreenshotCallback{
-              override fun onSuccess(result:ScreenshotResult){ try { val b=Bitmap.wrapHardwareBuffer(result.hardwareBuffer,result.colorSpace)!!.copy(Bitmap.Config.ARGB_8888,false);result.hardwareBuffer.close(); val f=File(cacheDir,"vk-screen.png");FileOutputStream(f).use{b.compress(Bitmap.CompressFormat.PNG,100,it)}; if(training){startActivity(Intent(this@CleanerService,TrainingActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("shot",f.absolutePath));say("Отметь центр крестика на снимке")} else match(b) }catch(t:Throwable){say("Ошибка снимка: ${t.message}")} }
-              override fun onFailure(errorCode:Int){
-                val reason=when(errorCode){
-                  1 -> "внутренняя ошибка Android; проверь, что служба доступности VK Cleaner включена после переустановки"
-                  2 -> "Android не дал службе доступ к снимку экрана; выключи и снова включи службу доступности"
-                  3 -> "слишком частые снимки; повтор через 2 секунды"
-                  4 -> "экран недоступен"
-                  5 -> "окно недоступно"
-                  6 -> "экран защищён приложением"
-                  else -> "неизвестная ошибка Android"
+            private fun capture(training:Boolean){
+              if(Build.VERSION.SDK_INT<30){busy=false;say("Нужен Android 11+");return}
+              if(training) busy=true
+              takeScreenshot(Display.DEFAULT_DISPLAY,mainExecutor,object:TakeScreenshotCallback{
+                override fun onSuccess(result:ScreenshotResult){
+                  var b:Bitmap?=null
+                  try {
+                    b=Bitmap.wrapHardwareBuffer(result.hardwareBuffer,result.colorSpace)?.copy(Bitmap.Config.ARGB_8888,false)
+                    result.hardwareBuffer.close()
+                    if(b==null) throw IllegalStateException("пустой снимок")
+                    if(training){
+                      val f=File(cacheDir,"vk-training-screen.png")
+                      FileOutputStream(f).use{b!!.compress(Bitmap.CompressFormat.PNG,90,it)}
+                      startActivity(Intent(this@CleanerService,TrainingActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("shot",f.absolutePath))
+                      busy=false; say("Отметь центр крестика на снимке")
+                    } else {
+                      match(b!!)
+                    }
+                  } catch(t:Throwable){ busy=false; say("Ошибка снимка: ${t.message}") }
+                  finally { if(b!=null && !training && !b!!.isRecycled) b!!.recycle() }
                 }
-                say("Снимок не получен ($errorCode): $reason")
-                if(running) handler.postDelayed(scanRun,2200)
+                override fun onFailure(errorCode:Int){
+                  busy=false
+                  val reason=when(errorCode){
+                    1 -> "внутренняя ошибка Android; перезапусти службу доступности"
+                    2 -> "Android не дал доступ к снимку; выключи и снова включи службу"
+                    3 -> "слишком частые снимки; пауза и повтор"
+                    4 -> "экран недоступен"
+                    5 -> "окно недоступно"
+                    6 -> "экран защищён приложением"
+                    else -> "неизвестная ошибка Android"
+                  }
+                  say("Снимок не получен ($errorCode): $reason")
+                  if(running) handler.postDelayed(scanRun,1800)
+                }
+              })
+            }
+            private fun scan(){ if(!running||busy)return; busy=true; val root=rootInActiveWindow; val txt=StringBuilder(); fun walk(n:android.view.accessibility.AccessibilityNodeInfo?,d:Int){if(n==null||d>18)return;txt.append(n.text).append(' ').append(n.contentDescription).append(' ');for(i in 0 until n.childCount)walk(n.getChild(i),d+1)};walk(root,0); if(!txt.toString().contains("подписчик",true)){busy=false;running=false;say("Открой экран «Подписчики»");return}; capture(false) }
+            private fun match(screen:Bitmap){
+              val prefs=getSharedPreferences("vkcleaner",0)
+              if(!prefs.getBoolean("trained",false)){busy=false;running=false;say("Нажми ОБУЧИТЬ и отметь крестик");return}
+              val templ=BitmapFactory.decodeFile(File(filesDir,"cross-template.png").absolutePath)
+              if(templ==null){busy=false;running=false;say("Нет образца — обучи заново");return}
+              val tw=templ.width; val th=templ.height; val sw=screen.width; val sh=screen.height
+              if(tw<=0||th<=0||tw>=sw||th>=sh){templ.recycle();busy=false;running=false;say("Неверный образец — обучи заново");return}
+              // Ищем только в узкой правой полосе, где на экране VK находятся крестики строк.
+              val sx=(sw*0.78f).toInt().coerceAtLeast(0); val ex=(sw*0.985f).toInt().coerceAtMost(sw-tw)
+              val sy=(sh*0.15f).toInt().coerceAtLeast(0); val ey=(sh*0.92f).toInt().coerceAtMost(sh-th)
+              val screenPx=IntArray(sw*sh); screen.getPixels(screenPx,0,sw,0,0,sw,sh)
+              val templPx=IntArray(tw*th); templ.getPixels(templPx,0,tw,0,0,tw,th)
+              fun score(x:Int,y:Int,templateStep:Int):Double {
+                var diff=0.0; var n=0
+                var ty=0
+                while(ty<th){ var tx=0; while(tx<tw){
+                  val a=screenPx[(y+ty)*sw+x+tx]; val b=templPx[ty*tw+tx]
+                  val ag=(Color.red(a)+Color.green(a)+Color.blue(a))/3
+                  val bg=(Color.red(b)+Color.green(b)+Color.blue(b))/3
+                  diff+=abs(ag-bg); n++; tx+=templateStep
+                }; ty+=templateStep }
+                return if(n==0) 255.0 else diff/n
               }
-            }) }
-            private fun scan(){ if(!running||busy)return; val root=rootInActiveWindow; val txt=StringBuilder(); fun walk(n:android.view.accessibility.AccessibilityNodeInfo?,d:Int){if(n==null||d>18)return;txt.append(n.text).append(' ').append(n.contentDescription).append(' ');for(i in 0 until n.childCount)walk(n.getChild(i),d+1)};walk(root,0); if(!txt.toString().contains("подписчик",true)){running=false;say("Открой экран «Подписчики»");return}; capture(false) }
-            private fun match(screen:Bitmap){ val prefs=getSharedPreferences("vkcleaner",0); if(!prefs.getBoolean("trained",false)){running=false;say("Нажми ОБУЧИТЬ и отметь крестик");return}; val templ=BitmapFactory.decodeFile(File(filesDir,"cross-template.png").absolutePath) ?: run{running=false;say("Нет образца — обучи заново");return}; val tw=templ.width;val th=templ.height; val sx=(screen.width*0.68f).toInt(); val sy=(screen.height*0.20f).toInt(); val ex=screen.width-tw; val ey=screen.height-th
-              var best=Double.MAX_VALUE;var bx=-1;var by=-1; val step=3
-              for(y in sy..ey step step) for(x in sx..ex step step){ var diff=0.0; var k=0; for(ty in 0 until th step 3) for(tx in 0 until tw step 3){val a=screen.getPixel(x+tx,y+ty);val b=templ.getPixel(tx,ty); val ag=(Color.red(a)+Color.green(a)+Color.blue(a))/3;val bg=(Color.red(b)+Color.green(b)+Color.blue(b))/3;diff+=abs(ag-bg);k++};diff/=k; if(diff<best){best=diff;bx=x;by=y} }
-              // Порог отсекает слабые совпадения; координаты ограничены правой частью экрана.
-              if(bx<0||best>34.0){say("Крестик не распознан (совпадение ${best.toInt()})"); if(running)handler.postDelayed(scanRun,2500);return}
-              busy=true; val path=Path().apply{moveTo(bx+tw/2f,by+th/2f)}; val g=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,70)).build()
-              dispatchGesture(g,object:GestureResultCallback(){override fun onCompleted(gesture:GestureDescription?){count++;busy=false;say("Нажатие выполнено; проверяю список"); if(running)handler.postDelayed(scanRun,speed)};override fun onCancelled(gesture:GestureDescription?){busy=false;say("Нажатие отменено");if(running)handler.postDelayed(scanRun,2500)}},null)
+              var best=Double.MAX_VALUE; var bx=-1; var by=-1
+              // Быстрый грубый проход: крупный шаг по экрану и по образцу.
+              var y=sy
+              while(y<=ey){ var x=sx; while(x<=ex){ val d=score(x,y,4); if(d<best){best=d;bx=x;by=y}; x+=5 }; y+=5 }
+              // Точный проход только вокруг лучшего кандидата.
+              if(bx>=0){
+                val cx=bx; val cy=by; best=Double.MAX_VALUE
+                var ry=(cy-5).coerceAtLeast(sy)
+                while(ry<=(cy+5).coerceAtMost(ey)){ var rx=(cx-5).coerceAtLeast(sx); while(rx<=(cx+5).coerceAtMost(ex)){ val d=score(rx,ry,2); if(d<best){best=d;bx=rx;by=ry}; rx++ }; ry++ }
+              }
+              templ.recycle()
+              if(bx<0||best>34.0){busy=false;say("Крестик не распознан (${best.toInt()}); проверь образец"); if(running)handler.postDelayed(scanRun,1600);return}
+              val path=Path().apply{moveTo(bx+tw/2f,by+th/2f)}
+              val gesture=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,60)).build()
+              dispatchGesture(gesture,object:GestureResultCallback(){
+                override fun onCompleted(gesture:GestureDescription?){count++;busy=false;say("Нажатие отправлено; обновляю экран"); if(running)handler.postDelayed(scanRun,speed)}
+                override fun onCancelled(gesture:GestureDescription?){busy=false;say("Нажатие отменено");if(running)handler.postDelayed(scanRun,1600)}
+              },null)
             }
             override fun onInterrupt(){running=false;say("Остановлено")}
             override fun onDestroy(){running=false;handler.removeCallbacksAndMessages(null);try{panel?.let{wm.removeView(it)}}catch(_:Exception){};super.onDestroy()}
@@ -219,4 +274,3 @@ jobs:
           name: VK-Cleaner-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
- 
