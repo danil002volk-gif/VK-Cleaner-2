@@ -53,8 +53,8 @@ jobs:
               applicationId 'com.vkcleaner'
               minSdk 26
               targetSdk 32
-              versionCode 7
-              versionName '2.5-top-down-draggable'
+              versionCode 8
+              versionName '2.6-row-recalibration'
             }
             compileOptions {
               sourceCompatibility JavaVersion.VERSION_17
@@ -177,7 +177,7 @@ jobs:
                 setBackgroundColor(Color.rgb(25,65,120))
                 alpha=0.88f
               }
-              val dragHandle=TextView(this).apply{text="VK CLEANER 2.5 · ПЕРЕТАЩИ МЕНЯ";setTextColor(-1);textSize=13f;gravity=Gravity.CENTER;setPadding(5,7,5,7)}
+              val dragHandle=TextView(this).apply{text="VK CLEANER 2.6 · ПЕРЕТАЩИ МЕНЯ";setTextColor(-1);textSize=13f;gravity=Gravity.CENTER;setPadding(5,7,5,7)}
               p.addView(dragHandle)
               dragHandle.setOnTouchListener { v,event ->
                 val lp=(p.layoutParams as? WindowManager.LayoutParams) ?: return@setOnTouchListener false
@@ -225,6 +225,9 @@ jobs:
             private fun capture(training:Boolean){
               if(Build.VERSION.SDK_INT<30){busy=false;say("Нужен Android 11+");return}
               if(training) busy=true
+              // Hide our own overlay during capture so it cannot cover a row
+              // or be mistaken for VK content. Restore it on every callback.
+              panel?.visibility=View.INVISIBLE
               takeScreenshot(Display.DEFAULT_DISPLAY,mainExecutor,object:TakeScreenshotCallback{
                 override fun onSuccess(result:ScreenshotResult){
                   var b:Bitmap?=null
@@ -241,9 +244,13 @@ jobs:
                       match(b!!)
                     }
                   } catch(t:Throwable){ busy=false; say("Ошибка снимка: ${t.message}") }
-                  finally { if(b!=null && !training && !b!!.isRecycled) b!!.recycle() }
+                  finally {
+                    panel?.visibility=View.VISIBLE
+                    if(b!=null && !training && !b!!.isRecycled) b!!.recycle()
+                  }
                 }
                 override fun onFailure(errorCode:Int){
+                  panel?.visibility=View.VISIBLE
                   busy=false
                   val reason=when(errorCode){
                     1 -> "внутренняя ошибка Android; перезапусти службу доступности"
@@ -266,119 +273,221 @@ jobs:
               val templateFile=File(filesDir,"cross-template.png")
               val templ=BitmapFactory.decodeFile(templateFile.absolutePath)
               if(templ==null){busy=false;running=false;say("Нет образца — обучи заново");return}
-              val tw=templ.width; val th=templ.height; val sw=screen.width; val sh=screen.height
+
+              val sw=screen.width
+              val sh=screen.height
+              val tw=templ.width
+              val th=templ.height
               if(tw<12||th<12||tw>48||th>48||tw>=sw||th>=sh){
                 templ.recycle();busy=false;running=false;say("Неверный образец. Обучи заново");return
               }
 
-              // Берём Y-координаты именно текстовых строк списка, а не ищем крестик
-              // в произвольной точке правой части экрана.
-              val rowYs=mutableListOf<Int>()
-              val excluded=setOf("подписчики","подписчик","назад","поиск","голосовой поиск","добавить","скрыть","сообщение")
-              fun collectRows(node:android.view.accessibility.AccessibilityNodeInfo?,depth:Int){
-                if(node==null||depth>22)return
-                val label=(node.text?.toString() ?: node.contentDescription?.toString() ?: "").trim()
-                val bounds=Rect()
-                node.getBoundsInScreen(bounds)
-                val normalized=label.lowercase()
-                if(label.length>=2 && normalized !in excluded &&
-                  !normalized.contains("подписчик") && !normalized.contains("поиск") &&
-                  bounds.centerY()>sh*0.15 && bounds.centerY()<sh*0.92 &&
-                  bounds.centerX()<sw*0.78 && bounds.width()>8){
-                  rowYs.add(bounds.centerY())
+              // Build rows from visible text nodes. Multiple labels on the same
+              // row are clustered together; row spacing is inferred from the
+              // actual screen instead of assuming a fixed pixel distance.
+              val centers=mutableListOf<Int>()
+              val excluded= listOf("подписчик","поиск","назад","добавить","скрыть","голосовой поиск","сообщение")
+              fun collect(node:android.view.accessibility.AccessibilityNodeInfo?,depth:Int){
+                if(node==null||depth>24)return
+                val label=(node.text?.toString() ?: node.contentDescription?.toString() ?: "").trim().lowercase()
+                val r=Rect()
+                node.getBoundsInScreen(r)
+                if(label.length>=2 &&
+                  excluded.none{label.contains(it)} &&
+                  r.width()>10 && r.height()>=10 &&
+                  r.centerX()<sw*0.76f &&
+                  r.centerY()>sh*0.12f && r.centerY()<sh*0.94f){
+                  centers.add(r.centerY())
                 }
-                for(i in 0 until node.childCount) collectRows(node.getChild(i),depth+1)
+                for(i in 0 until node.childCount) collect(node.getChild(i),depth+1)
               }
-              collectRows(rootInActiveWindow,0)
-              val rows=rowYs.sorted().fold(mutableListOf<Int>()){ acc,y ->
-                if(acc.isEmpty() || y-acc.last()>18) acc.add(y)
-                acc
+              collect(rootInActiveWindow,0)
+              if(centers.isEmpty()){
+                templ.recycle();busy=false;running=false;say("Не вижу имена подписчиков — остановлено");return
               }
-              if(rows.isEmpty()){
-                templ.recycle();busy=false;say("Не вижу строк подписчиков");if(running)handler.postDelayed(scanRun,900);return
+
+              // Estimate row pitch from distinct text-line centers. Do not
+              // merge nearby rows just because their text labels are close.
+              val sorted=centers.sorted()
+              val rough=mutableListOf<Int>()
+              for(y in sorted){
+                if(rough.isEmpty() || y-rough.last()>maxOf(24,(sh*0.018f).toInt())) rough.add(y)
+              }
+              if(rough.isEmpty()){
+                templ.recycle();busy=false;running=false;say("Не удалось определить строки");return
+              }
+              val gaps=rough.zipWithNext().map{it.second-it.first}.filter{it in 28..180}
+              val pitch=if(gaps.isNotEmpty()) gaps.sorted()[gaps.size/2] else (sh*0.085f).toInt().coerceAtLeast(48)
+              val rowYs=mutableListOf<Int>()
+              for(y in rough){
+                if(rowYs.isEmpty() || y-rowYs.last()>pitch*0.55f) rowYs.add(y)
               }
 
               val pixels=IntArray(sw*sh)
               screen.getPixels(pixels,0,sw,0,0,sw,sh)
               val tp=IntArray(tw*th)
               templ.getPixels(tp,0,tw,0,0,tw,th)
-              val xStart=(sw*0.78f).toInt().coerceAtLeast(0)
-              val xEnd=(sw*0.985f).toInt().coerceAtMost(sw-tw)
+
+              // Search only in the right-side action column and in a narrow
+              // band around each detected row center.
+              val xStart=(sw*0.80f).toInt().coerceAtLeast(0)
+              val xEnd=(sw*0.995f).toInt().coerceAtMost(sw-tw)
+              val radiusY=maxOf(5,(pitch*0.18f).toInt())
               fun score(x:Int,y:Int):Double{
-                var diff=0.0;var n=0
+                var total=0.0
+                var n=0
                 var yy=0
+                val stride=if(speedMode==5) 1 else 2
                 while(yy<th){
                   var xx=0
                   while(xx<tw){
                     val a=pixels[(y+yy)*sw+x+xx]
                     val b=tp[yy*tw+xx]
-                    // Режим 5 сравнивает каждый пиксель; остальные используют прореживание.
-                    diff += abs(Color.red(a)-Color.red(b))*0.30 +
-                            abs(Color.green(a)-Color.green(b))*0.59 +
-                            abs(Color.blue(a)-Color.blue(b))*0.11
+                    // RGB distance is retained, but sampled consistently.
+                    total += abs(Color.red(a)-Color.red(b))*0.30 +
+                             abs(Color.green(a)-Color.green(b))*0.59 +
+                             abs(Color.blue(a)-Color.blue(b))*0.11
                     n++
-                    xx += if(speedMode==5) 1 else 2
+                    xx+=stride
                   }
-                  yy += if(speedMode==5) 1 else 2
+                  yy+=stride
                 }
-                return if(n==0)255.0 else diff/n
+                return if(n==0)255.0 else total/n
               }
 
-              var best=Double.MAX_VALUE
-              var bestX=-1
-              var bestY=-1
-              // Строго сверху вниз: выбираем первое уверенное совпадение в верхней
-              // подходящей строке, а не глобально самое похожее совпадение внизу.
-              for(rowY in rows.sorted()){
-                val yStart=(rowY-th/2-7).coerceAtLeast((sh*0.15f).toInt())
-                val yEnd=(rowY-th/2+7).coerceAtMost(sh-th)
-                var localBest=Double.MAX_VALUE
-                var localX=-1
-                var localY=-1
-                var y=yStart
-                while(y<=yEnd){
+              var chosenX=-1
+              var chosenY=-1
+              var chosenScore=Double.MAX_VALUE
+              var chosenRow=-1
+              var rowIndex=0
+              for(rowY in rowYs){
+                val y0=(rowY-th/2-radiusY).coerceAtLeast((sh*0.12f).toInt())
+                val y1=(rowY-th/2+radiusY).coerceAtMost(sh-th)
+                var best=Double.MAX_VALUE
+                var second=Double.MAX_VALUE
+                var bx=-1
+                var by=-1
+                var y=y0
+                while(y<=y1){
                   var x=xStart
                   while(x<=xEnd){
                     val d=score(x,y)
-                    if(d<localBest){localBest=d;localX=x;localY=y}
+                    if(d<best){second=best;best=d;bx=x;by=y}
+                    else if(d<second){second=d}
                     x+=2
                   }
                   y+=2
                 }
-                // Порог намеренно строгий: сомнительную строку пропускаем, а не нажимаем.
-                val threshold=if(speedMode==5) 14.0 else 23.0
-                if(localX>=0 && localBest<threshold){
-                  best=localBest;bestX=localX;bestY=localY
-                  break // нашли крестик в самой верхней подходящей строке
+                val limit=if(speedMode==5) 11.0 else 17.0
+                // Require a clear best match inside this row. If the best and
+                // runner-up are almost tied, the image is ambiguous: skip it.
+                val distinct=(second==Double.MAX_VALUE || second-best>=0.8)
+                if(bx>=0 && best<limit && distinct){
+                  chosenX=bx
+                  chosenY=by
+                  chosenScore=best
+                  chosenRow=rowIndex
+                  break
                 }
+                rowIndex++
               }
+
               templ.recycle()
-              if(bestX<0){
-                busy=false;say("Крестик не найден уверенно — пропускаю")
-                if(running)handler.postDelayed(scanRun,650)
+              if(chosenX<0){
+                busy=false
+                say("Нет однозначного крестика — пропускаю строку")
+                if(running)handler.postDelayed(scanRun,if(speedMode>=4)900L else 550L)
                 return
               }
 
-              val tapX=bestX+tw/2f
-              val tapY=bestY+th/2f
-              val path=Path().apply{moveTo(tapX,tapY)}
-              val gesture=GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path,0,55)).build()
-              dispatchGesture(gesture,object:GestureResultCallback(){
-                override fun onCompleted(gesture:GestureDescription?){
-                  count++;lastTapAt=SystemClock.uptimeMillis()
-                  busy=false
-                  say("Нажатие отправлено; жду обновления списка")
-                  // После удаления верхней строки элементы VK могут сдвигаться.
-                  // Даем интерфейсу завершить анимацию до нового снимка.
-                  val settle=if(speedMode==5)650L else if(speedMode==4)450L else 250L
-                  if(running)handler.postDelayed(scanRun,maxOf(speed,settle))
-                }
-                override fun onCancelled(gesture:GestureDescription?){
-                  busy=false;say("Нажатие отменено")
-                  if(running)handler.postDelayed(scanRun,900)
-                }
-              },null)
+              // Recheck the selected target from a fresh screenshot before
+              // sending a gesture. This prevents acting on a stale row after
+              // VK has shifted the list. The second frame must still contain
+              // a strong match near the same row and horizontal position.
+              val targetX=chosenX
+              val targetY=chosenY
+              val targetRow=chosenRow
+              busy=true
+              handler.postDelayed({
+                if(!running){busy=false;return@postDelayed}
+                takeScreenshot(Display.DEFAULT_DISPLAY,mainExecutor,object:TakeScreenshotCallback{
+                  override fun onSuccess(result:ScreenshotResult){
+                    var check:Bitmap?=null
+                    try{
+                      check=Bitmap.wrapHardwareBuffer(result.hardwareBuffer,result.colorSpace)?.copy(Bitmap.Config.ARGB_8888,false)
+                      result.hardwareBuffer.close()
+                      if(check==null || check.width!=sw || check.height!=sh){
+                        busy=false;say("Экран изменился — повторяю поиск")
+                        if(running)handler.postDelayed(scanRun,700)
+                        return
+                      }
+                      val checkPixels=IntArray(sw*sh)
+                      check.getPixels(checkPixels,0,sw,0,0,sw,sh)
+                      val freshTemplate=BitmapFactory.decodeFile(templateFile.absolutePath)
+                      if(freshTemplate==null){busy=false;running=false;say("Образец потерян");return}
+                      val fp=IntArray(tw*th)
+                      freshTemplate.getPixels(fp,0,tw,0,0,tw,th)
+                      freshTemplate.recycle()
+                      fun freshScore(x:Int,y:Int):Double{
+                        var sum=0.0;var n=0;var yy=0
+                        val stride=if(speedMode==5)1 else 2
+                        while(yy<th){var xx=0;while(xx<tw){
+                          val a=checkPixels[(y+yy)*sw+x+xx];val b=fp[yy*tw+xx]
+                          sum+=abs(Color.red(a)-Color.red(b))*0.30+abs(Color.green(a)-Color.green(b))*0.59+abs(Color.blue(a)-Color.blue(b))*0.11
+                          n++;xx+=stride
+                        };yy+=stride}
+                        return if(n==0)255.0 else sum/n
+                      }
+                      val xRange=maxOf(6,(sw*0.012f).toInt())
+                      val yRange=maxOf(6,(sh*0.012f).toInt())
+                      var verify=Double.MAX_VALUE
+                      var vx=-1;var vy=-1
+                      var yy=(targetY-yRange).coerceAtLeast(0)
+                      while(yy<=(targetY+yRange).coerceAtMost(sh-th)){
+                        var xx=(targetX-xRange).coerceAtLeast(0)
+                        while(xx<=(targetX+xRange).coerceAtMost(sw-tw)){
+                          val d=freshScore(xx,yy)
+                          if(d<verify){verify=d;vx=xx;vy=yy}
+                          xx+=2
+                        }
+                        yy+=2
+                      }
+                      val verifyLimit=if(speedMode==5)11.0 else 17.0
+                      if(vx<0 || verify>=verifyLimit){
+                        busy=false;say("Строка сдвинулась — пересканирую")
+                        if(running)handler.postDelayed(scanRun,500)
+                        return
+                      }
+                      val tapX=vx+tw/2f
+                      val tapY=vy+th/2f
+                      val path=Path().apply{moveTo(tapX,tapY)}
+                      val gesture=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,55)).build()
+                      dispatchGesture(gesture,object:GestureResultCallback(){
+                        override fun onCompleted(gesture:GestureDescription?){
+                          lastTapAt=SystemClock.uptimeMillis()
+                          busy=false
+                          say("Нажатие отправлено; проверяю обновление списка")
+                          // Re-scan from the top after each tap. Do not reuse
+                          // old row coordinates after VK shifts the remaining rows.
+                          if(running)handler.postDelayed(scanRun,maxOf(speed,if(speedMode>=4)1000L else 500L))
+                        }
+                        override fun onCancelled(gesture:GestureDescription?){
+                          busy=false;say("Нажатие отменено")
+                          if(running)handler.postDelayed(scanRun,900)
+                        }
+                      },null)
+                    }catch(t:Throwable){
+                      try{result.hardwareBuffer.close()}catch(_:Throwable){}
+                      busy=false;say("Повторный снимок не удался")
+                      if(running)handler.postDelayed(scanRun,1000)
+                    }finally{if(check!=null&&!check.isRecycled)check.recycle()}
+                  }
+                  override fun onFailure(errorCode:Int){
+                    busy=false;say("Повторная проверка не удалась ($errorCode)")
+                    if(running)handler.postDelayed(scanRun,1200)
+                  }
+                })
+              },if(speedMode==5)350L else 180L)
             }
             override fun onInterrupt(){running=false;say("Остановлено")}
             override fun onDestroy(){running=false;handler.removeCallbacksAndMessages(null);try{panel?.let{wm.removeView(it)}}catch(_:Exception){};super.onDestroy()}
