@@ -53,8 +53,8 @@ jobs:
               applicationId 'com.vkcleaner'
               minSdk 26
               targetSdk 32
-              versionCode 3
-              versionName '1.2'
+              versionCode 4
+              versionName '2.0-training'
             }
             compileOptions {
               sourceCompatibility JavaVersion.VERSION_17
@@ -67,6 +67,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <application android:allowBackup="false" android:label="VK Cleaner"
               android:theme="@android:style/Theme.Material.Light.NoActionBar">
+              <activity android:name=".TrainingActivity" android:exported="false" android:theme="@android:style/Theme.Material.Light.NoActionBar"/>
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -103,333 +104,97 @@ jobs:
           EOF
           cat > app/src/main/java/com/vkcleaner/MainActivity.kt <<'EOF'
           package com.vkcleaner
-
           import android.app.Activity
           import android.content.Intent
           import android.os.Bundle
           import android.provider.Settings
           import android.view.Gravity
-          import android.widget.Button
-          import android.widget.LinearLayout
-          import android.widget.TextView
-          import android.widget.Button
-
+          import android.widget.*
           class MainActivity : Activity() {
             override fun onCreate(savedInstanceState: Bundle?) {
               super.onCreate(savedInstanceState)
-              val box = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(28, 28, 28, 28)
-              }
-              box.addView(TextView(this).apply {
-                text = "VK CLEANER\n\n1) Включи службу доступности.\n2) Открой в VK именно «Подписчики».\n3) Нажми плавающую кнопку на экране.\n\nКнопка меняет режим: СТАРТ → ПАУЗА → СТАРТ. Долгое нажатие — СТОП.\n\nВажно: крестик в твоём интерфейсе не имеет текстовой подписи. Поэтому приложение проверяет экран и ищет маленькую нажимаемую иконку справа от строки подписчика. Сначала проверь на нескольких строках."
-                textSize = 17f
-              })
-              box.addView(Button(this).apply {
-                text = "Открыть настройки специальных возможностей"
-                setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-              })
-              box.addView(Button(this).apply {
-                text = "Открыть VK"
-                setOnClickListener {
-                  val i = packageManager.getLaunchIntentForPackage("com.vkontakte.android")
-                  if (i != null) startActivity(i)
-                }
-              })
+              val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; gravity=Gravity.CENTER; setPadding(24,24,24,24) }
+              box.addView(TextView(this).apply { text="VK CLEANER 2.0\n\n1. Включи службу доступности.\n2. Открой в VK экран «Подписчики».\n3. Нажми «Обучить» на плавающей панели и отметь крестик на снимке.\n4. Запусти автоматический режим.\n\nРаспознавание основано на образце крестика. Используй сначала медленную скорость."; textSize=17f })
+              box.addView(Button(this).apply { text="Открыть настройки доступности"; setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } })
+              box.addView(Button(this).apply { text="Открыть VK"; setOnClickListener { packageManager.getLaunchIntentForPackage("com.vkontakte.android")?.let { startActivity(it) } } })
               setContentView(box)
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/vkcleaner/TrainingActivity.kt <<'EOF'
+          package com.vkcleaner
+          import android.app.Activity
+          import android.os.Bundle
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.Paint
+          import android.view.MotionEvent
+          import android.view.View
+          import android.widget.Toast
+          import java.io.File
+          import java.io.FileOutputStream
+          class TrainingActivity : Activity() {
+            private lateinit var bmp: Bitmap
+            override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState)
+              val path=intent.getStringExtra("shot") ?: run { finish(); return }
+              bmp=BitmapFactory.decodeFile(path) ?: run { finish(); return }
+              setContentView(object: View(this) {
+                val paint=Paint().apply { isFilterBitmap=true }
+                override fun onDraw(c: Canvas) { super.onDraw(c); val scale=minOf(width.toFloat()/bmp.width,height.toFloat()/bmp.height); val w=bmp.width*scale; val h=bmp.height*scale; c.drawBitmap(bmp,null,android.graphics.RectF((width-w)/2,(height-h)/2,(width+w)/2,(height+h)/2),paint); paint.color=android.graphics.Color.RED; paint.textSize=42f; c.drawText("Нажми по центру крестика",20f,55f,paint) }
+                override fun onTouchEvent(e: MotionEvent): Boolean { if(e.action==MotionEvent.ACTION_UP){ val scale=minOf(width.toFloat()/bmp.width,height.toFloat()/bmp.height); val ox=(width-bmp.width*scale)/2; val oy=(height-bmp.height*scale)/2; val x=((e.x-ox)/scale).toInt(); val y=((e.y-oy)/scale).toInt(); if(x !in 12 until bmp.width-12 || y !in 12 until bmp.height-12){ Toast.makeText(this@TrainingActivity,"Нажми внутри снимка",Toast.LENGTH_SHORT).show(); return true }; val crop=Bitmap.createBitmap(bmp,x-12,y-12,24,24); FileOutputStream(File(this@TrainingActivity.filesDir,"cross-template.png")).use { crop.compress(Bitmap.CompressFormat.PNG,100,it) }; this@TrainingActivity.getSharedPreferences("vkcleaner",0).edit().putBoolean("trained",true).apply(); Toast.makeText(this@TrainingActivity,"Образец крестика сохранён",Toast.LENGTH_LONG).show(); finish(); return true }; return true }
+              })
             }
           }
           EOF
           cat > app/src/main/java/com/vkcleaner/CleanerService.kt <<'EOF'
           package com.vkcleaner
-
           import android.accessibilityservice.AccessibilityService
           import android.accessibilityservice.GestureDescription
-          import android.graphics.Path
-          import android.graphics.PixelFormat
-          import android.graphics.Rect
-          import android.os.Handler
-          import android.os.Looper
-          import android.view.Gravity
-          import android.view.WindowManager
+          import android.content.Intent
+          import android.graphics.*
+          import android.os.*
+          import android.view.*
           import android.view.accessibility.AccessibilityEvent
-          import android.view.accessibility.AccessibilityNodeInfo
-          import android.widget.TextView
-          import android.widget.Button
-          import android.graphics.Color
-          import android.view.View
-          import android.view.ViewGroup
-          import android.view.MotionEvent
-          import android.util.DisplayMetrics
-          import java.util.Locale
-
-          class CleanerService : AccessibilityService() {
-            private lateinit var wm: WindowManager
-            private var bubble: LinearLayout? = null
-            private var counterView: TextView? = null
-            private var statusView: TextView? = null
-            private var startButton: Button? = null
-            private var speedView: TextView? = null
-            private var running = false
-            private var busy = false
-            private var lastTap = 0L
-            // Счётчик успешных отправок жеста, не подтверждённых удалений.
-            private var tapped = 0
-            private val speeds = longArrayOf(900L, 1600L, 2800L)
-            private val speedNames = arrayOf("быстро", "средне", "медленно")
-            private var speedIndex = 1
-            private val h = Handler(Looper.getMainLooper())
-            private var downX = 0f
-            private var downY = 0f
-            private var downAt = 0L
-            private var startX = 0
-            private var startY = 0
-
-            override fun onServiceConnected() {
-              super.onServiceConnected()
-              wm = getSystemService(WINDOW_SERVICE) as WindowManager
-              showBubble()
-              label("ГОТОВ")
+          import android.widget.*
+          import java.io.File
+          import java.io.FileOutputStream
+          import kotlin.math.abs
+          class CleanerService: AccessibilityService() {
+            private lateinit var wm:WindowManager
+            private var panel:LinearLayout?=null; private var status:TextView?=null; private var countView:TextView?=null
+            private var running=false; private var busy=false; private var count=0; private var speed=1800L
+            private val handler=Handler(Looper.getMainLooper())
+            override fun onServiceConnected(){ super.onServiceConnected(); wm=getSystemService(WINDOW_SERVICE) as WindowManager; showPanel() }
+            private fun showPanel(){ if(panel!=null)return
+              val p=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(12,8,12,8);setBackgroundColor(Color.rgb(25,65,120))}
+              p.addView(TextView(this).apply{text="VK CLEANER 2.0";setTextColor(-1);textSize=16f;gravity=Gravity.CENTER})
+              countView=TextView(this).apply{text="Нажатий: 0";setTextColor(-1);textSize=20f;gravity=Gravity.CENTER}; p.addView(countView)
+              status=TextView(this).apply{text="Сначала обучение";setTextColor(-1);gravity=Gravity.CENTER};p.addView(status)
+              p.addView(Button(this).apply{text="ОБУЧИТЬ";setOnClickListener{capture(true)}})
+              p.addView(Button(this).apply{text="СТАРТ / ПАУЗА";setOnClickListener{running=!running; say(if(running)"Ищу крестик" else "Пауза"); if(running)scan()}})
+              p.addView(Button(this).apply{text="Скорость: медленно";setOnClickListener{speed=if(speed==2800L)1800L else if(speed==1800L)900L else 2800L; text="Скорость: ${if(speed==900L)"быстро" else if(speed==1800L)"средне" else "медленно"}"}})
+              val lp=WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT).apply{gravity=Gravity.TOP or Gravity.END;x=10;y=180}
+              panel=p;wm.addView(p,lp)
             }
-
-            private fun showBubble() {
-              if (bubble != null) return
-              val panel = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(12, 10, 12, 10)
-                setBackgroundColor(Color.rgb(28, 75, 135))
-                elevation = 16f
-              }
-              val title = TextView(this).apply {
-                text = "VK CLEANER"
-                textSize = 15f
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-              }
-              counterView = TextView(this).apply {
-                text = "Нажатий: 0"
-                textSize = 20f
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-              }
-              statusView = TextView(this).apply {
-                text = "Готово"
-                textSize = 14f
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-              }
-              startButton = Button(this).apply {
-                text = "СТАРТ"
-                textSize = 15f
-                setOnClickListener {
-                  running = !running
-                  if (running) {
-                    updatePanel("Проверяю экран VK…")
-                    scan()
-                  } else updatePanel("Пауза")
-                }
-              }
-              val speedsRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-              }
-              val speedButtons = listOf("БЫСТРО", "СРЕДНЕ", "МЕДЛЕННО")
-              speedButtons.forEachIndexed { index, titleText ->
-                val button = Button(this).apply {
-                  text = titleText
-                  textSize = 10f
-                  minWidth = 0
-                  setPadding(4, 4, 4, 4)
-                  setOnClickListener {
-                    speedIndex = index
-                    updatePanel("Скорость: ${speedNames[speedIndex]}")
-                  }
-                }
-                speedsRow.addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-              }
-              speedView = TextView(this).apply {
-                text = "Интервал: ${speeds[speedIndex] / 1000.0} сек"
-                textSize = 12f
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-              }
-              panel.addView(title)
-              panel.addView(counterView)
-              panel.addView(statusView)
-              panel.addView(startButton)
-              panel.addView(speedsRow)
-              panel.addView(speedView)
-
-              val p = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                  WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT
-              ).apply {
-                gravity = Gravity.TOP or Gravity.END
-                x = 12; y = 220
-              }
-              // Перетаскивание за заголовок панели.
-              title.setOnTouchListener { v, e ->
-                when (e.action) {
-                  MotionEvent.ACTION_DOWN -> {
-                    downX = e.rawX; downY = e.rawY
-                    startX = p.x; startY = p.y
-                    true
-                  }
-                  MotionEvent.ACTION_MOVE -> {
-                    p.x = (startX + (downX - e.rawX).toInt()).coerceAtLeast(0)
-                    p.y = (startY + (e.rawY - downY).toInt()).coerceAtLeast(0)
-                    wm.updateViewLayout(panel, p)
-                    true
-                  }
-                  else -> true
-                }
-              }
-              bubble = panel
-              wm.addView(panel, p)
-              updatePanel("Готово")
+            private fun say(s:String){status?.text=s;countView?.text="Нажатий: $count"}
+            override fun onAccessibilityEvent(e:AccessibilityEvent?){ if(running && !busy) { handler.removeCallbacks(scanRun);handler.postDelayed(scanRun,500) } }
+            private val scanRun=Runnable{scan()}
+            private fun capture(training:Boolean){ if(Build.VERSION.SDK_INT<30){say("Нужен Android 11+");return}; takeScreenshot(Display.DEFAULT_DISPLAY,mainExecutor,object:TakeScreenshotCallback{
+              override fun onSuccess(result:ScreenshotResult){ try { val b=Bitmap.wrapHardwareBuffer(result.hardwareBuffer,result.colorSpace)!!.copy(Bitmap.Config.ARGB_8888,false);result.hardwareBuffer.close(); val f=File(cacheDir,"vk-screen.png");FileOutputStream(f).use{b.compress(Bitmap.CompressFormat.PNG,100,it)}; if(training){startActivity(Intent(this@CleanerService,TrainingActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("shot",f.absolutePath));say("Отметь центр крестика на снимке")} else match(b) }catch(t:Throwable){say("Ошибка снимка: ${t.message}")} }
+              override fun onFailure(errorCode:Int){say("Не удалось снять экран ($errorCode)")}
+            }) }
+            private fun scan(){ if(!running||busy)return; val root=rootInActiveWindow; val txt=StringBuilder(); fun walk(n:android.view.accessibility.AccessibilityNodeInfo?,d:Int){if(n==null||d>18)return;txt.append(n.text).append(' ').append(n.contentDescription).append(' ');for(i in 0 until n.childCount)walk(n.getChild(i),d+1)};walk(root,0); if(!txt.toString().contains("подписчик",true)){running=false;say("Открой экран «Подписчики»");return}; capture(false) }
+            private fun match(screen:Bitmap){ val prefs=getSharedPreferences("vkcleaner",0); if(!prefs.getBoolean("trained",false)){running=false;say("Нажми ОБУЧИТЬ и отметь крестик");return}; val templ=BitmapFactory.decodeFile(File(filesDir,"cross-template.png").absolutePath) ?: run{running=false;say("Нет образца — обучи заново");return}; val tw=templ.width;val th=templ.height; val sx=(screen.width*0.68f).toInt(); val sy=(screen.height*0.20f).toInt(); val ex=screen.width-tw; val ey=screen.height-th
+              var best=Double.MAX_VALUE;var bx=-1;var by=-1; val step=3
+              for(y in sy..ey step step) for(x in sx..ex step step){ var diff=0.0; var k=0; for(ty in 0 until th step 3) for(tx in 0 until tw step 3){val a=screen.getPixel(x+tx,y+ty);val b=templ.getPixel(tx,ty); val ag=(Color.red(a)+Color.green(a)+Color.blue(a))/3;val bg=(Color.red(b)+Color.green(b)+Color.blue(b))/3;diff+=abs(ag-bg);k++};diff/=k; if(diff<best){best=diff;bx=x;by=y} }
+              // Порог отсекает слабые совпадения; координаты ограничены правой частью экрана.
+              if(bx<0||best>34.0){say("Крестик не распознан (совпадение ${best.toInt()})"); if(running)handler.postDelayed(scanRun,2500);return}
+              busy=true; val path=Path().apply{moveTo(bx+tw/2f,by+th/2f)}; val g=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,70)).build()
+              dispatchGesture(g,object:GestureResultCallback(){override fun onCompleted(gesture:GestureDescription?){count++;busy=false;say("Нажатие выполнено; проверяю список"); if(running)handler.postDelayed(scanRun,speed)};override fun onCancelled(gesture:GestureDescription?){busy=false;say("Нажатие отменено");if(running)handler.postDelayed(scanRun,2500)}},null)
             }
-
-            private fun updatePanel(message: String) {
-              counterView?.text = "Нажатий: $tapped"
-              statusView?.text = message
-              startButton?.text = if (running) "ПАУЗА" else "СТАРТ"
-              speedView?.text = "Скорость: ${speedNames[speedIndex]} • интервал ${speeds[speedIndex] / 1000.0} сек"
-            }
-
-            private fun label(message: String) = updatePanel(message)
-
-            override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-              if (!running || busy) return
-              val pkg = event?.packageName?.toString() ?: return
-              if (pkg != "com.vkontakte.android") return
-              h.removeCallbacks(scanRunnable)
-              h.postDelayed(scanRunnable, 450)
-            }
-
-            private val scanRunnable = Runnable { scan() }
-
-            private fun scan() {
-              if (!running || busy) return
-              val root = rootInActiveWindow ?: run { label("НЕТ ЭКРАНА"); return }
-              if (root.packageName?.toString() != "com.vkontakte.android") {
-                running = false
-                label("Открой VK и список подписчиков")
-                return
-              }
-              val nodes = mutableListOf<AccessibilityNodeInfo>()
-              val words = mutableListOf<String>()
-              walk(root, nodes, words, 0)
-              val text = words.joinToString(" ").lowercase(Locale.ROOT)
-              // В присланной записи видно заголовок «Подписчики» и число вверху списка.
-              if (!text.contains("подписчики")) {
-                running = false
-                label("Открой именно экран «Подписчики»")
-                return
-              }
-
-              val dm = DisplayMetrics()
-              @Suppress("DEPRECATION")
-              wm.defaultDisplay.getRealMetrics(dm)
-              val screenW = dm.widthPixels
-              val nameBands = mutableListOf<Rect>()
-              // Сначала определяем вертикальные полосы реальных строк по текстовым
-              // элементам. Кнопка микрофона в верхней панели в такую полосу не попадёт.
-              for (n in nodes) {
-                if (!n.isVisibleToUser) continue
-                val t = (n.text?.toString() ?: n.contentDescription?.toString() ?: "").trim()
-                if (t.length < 2 || t.contains("добавить", true) ||
-                    t.contains("скрыть", true) || t.contains("поиск", true)) continue
-                val tr = Rect(); n.getBoundsInScreen(tr)
-                if (tr.centerY() < dm.heightPixels * 0.22f) continue
-                if (tr.width() < 35 || tr.height() < 8) continue
-                nameBands.add(Rect(0, tr.centerY() - 42, screenW, tr.centerY() + 42))
-              }
-
-              val rows = mutableListOf<Pair<Int, Int>>()
-              // Ищем крестик только справа и только на высоте текста строки.
-              for (n in nodes) {
-                if (!n.isVisibleToUser || !n.isClickable) continue
-                val r = Rect(); n.getBoundsInScreen(r)
-                if (r.width() !in 18..76 || r.height() !in 18..76) continue
-                if (r.centerX() < screenW * 0.82f) continue
-                if (r.centerY() < dm.heightPixels * 0.22f) continue
-                val rowText = rowDescription(n).lowercase(Locale.ROOT)
-                if (rowText.contains("добавить") || rowText.contains("скрыть") ||
-                    rowText.contains("add") || rowText.contains("hide")) continue
-                if (nameBands.none { r.centerY() in it.top..it.bottom }) continue
-                rows.add(r.centerX() to r.centerY())
-              }
-
-              val point = rows.distinct().sortedBy { it.second }.firstOrNull()
-              if (point == null) {
-                label("VK открыт, но крестик не найден в дереве доступности. Повтор через 3 сек.")
-                if (running) h.postDelayed({ scan() }, 3000L)
-                return
-              }
-              busy = true
-              val path = Path().apply { moveTo(point.first.toFloat(), point.second.toFloat()) }
-              val gesture = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
-                .build()
-              val ok = dispatchGesture(gesture, object : GestureResultCallback() {
-                override fun onCompleted(g: GestureDescription?) {
-                  tapped++
-                  label("РАБОТАЕТ")
-                  busy = false
-                  if (running) h.postDelayed({ scan() }, speeds[speedIndex])
-                }
-                override fun onCancelled(g: GestureDescription?) {
-                  busy = false
-                  label("ОТМЕНЕНО")
-                }
-              }, null)
-              if (!ok) {
-                busy = false
-                label("Не удалось отправить нажатие")
-                if (running) h.postDelayed({ scan() }, 3000L)
-              }
-            }
-
-            private fun rowDescription(node: AccessibilityNodeInfo): String {
-              var p: AccessibilityNodeInfo? = node
-              var depth = 0
-              val parts = mutableListOf<String>()
-              while (p != null && depth < 4) {
-                p.text?.toString()?.let { parts.add(it) }
-                p.contentDescription?.toString()?.let { parts.add(it) }
-                p = p.parent
-                depth++
-              }
-              return parts.joinToString(" ")
-            }
-
-            private fun walk(
-              n: AccessibilityNodeInfo, out: MutableList<AccessibilityNodeInfo>,
-              words: MutableList<String>, depth: Int
-            ) {
-              if (depth > 22 || out.size > 900) return
-              out.add(n)
-              n.text?.toString()?.takeIf { it.isNotBlank() }?.let { words.add(it) }
-              n.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { words.add(it) }
-              for (i in 0 until n.childCount) n.getChild(i)?.let {
-                walk(it, out, words, depth + 1)
-              }
-            }
-
-            override fun onInterrupt() { running = false; label("ПРЕРВАНО") }
-
-            override fun onDestroy() {
-              running = false
-              try { bubble?.let { wm.removeView(it) } } catch (_: Exception) {}
-              bubble = null
-              h.removeCallbacksAndMessages(null)
-              super.onDestroy()
-            }
+            override fun onInterrupt(){running=false;say("Остановлено")}
+            override fun onDestroy(){running=false;handler.removeCallbacksAndMessages(null);try{panel?.let{wm.removeView(it)}}catch(_:Exception){};super.onDestroy()}
           }
           EOF
 
