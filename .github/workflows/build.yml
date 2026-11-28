@@ -175,6 +175,7 @@ jobs:
             private val h = Handler(Looper.getMainLooper())
             private var downX = 0f
             private var downY = 0f
+            private var downAt = 0L
             private var startX = 0
             private var startY = 0
 
@@ -211,6 +212,7 @@ jobs:
                 when (e.action) {
                   MotionEvent.ACTION_DOWN -> {
                     downX = e.rawX; downY = e.rawY
+                    downAt = android.os.SystemClock.elapsedRealtime()
                     startX = p.x; startY = p.y
                     true
                   }
@@ -227,11 +229,17 @@ jobs:
                   MotionEvent.ACTION_UP -> {
                     val moved = kotlin.math.abs(downX - e.rawX) + kotlin.math.abs(downY - e.rawY) > 18
                     if (!moved) {
-                      running = !running
-                      if (running) {
-                        label("ПОИСК…")
-                        scan()
-                      } else label("ПАУЗА")
+                      val held = android.os.SystemClock.elapsedRealtime() - downAt
+                      if (held >= 600L) {
+                        speedIndex = (speedIndex + 1) % speeds.size
+                        label(if (running) "РАБОТАЕТ" else "ГОТОВ")
+                      } else {
+                        running = !running
+                        if (running) {
+                          label("ПОИСК…")
+                          scan()
+                        } else label("ПАУЗА")
+                      }
                     }
                     true
                   }
@@ -239,18 +247,13 @@ jobs:
                   else -> false
                 }
               }
-              b.setOnLongClickListener {
-                speedIndex = (speedIndex + 1) % speeds.size
-                label(if (running) "РАБОТАЕТ" else "ГОТОВ")
-                true
-              }
               bubble = b
               wm.addView(b, p)
             }
 
             private fun label(s: String) {
-              val symbol = if (running) "Ⅱ" else "▶"
-              bubble?.text = "VK\\n$tapped\\n$symbol\\n${speedNames[speedIndex]}"
+              val state = if (running) "ПАУЗА" else "СТАРТ"
+              bubble?.text = "VK CLEANER\\n$tapped\\n$state\\n${speedNames[speedIndex].uppercase(Locale.ROOT)}"
             }
 
             override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -282,19 +285,32 @@ jobs:
               @Suppress("DEPRECATION")
               wm.defaultDisplay.getRealMetrics(dm)
               val screenW = dm.widthPixels
-              val rows = mutableListOf<Pair<Int, Int>>()
+              val nameBands = mutableListOf<Rect>()
+              // Сначала определяем вертикальные полосы реальных строк по текстовым
+              // элементам. Кнопка микрофона в верхней панели в такую полосу не попадёт.
+              for (n in nodes) {
+                if (!n.isVisibleToUser) continue
+                val t = (n.text?.toString() ?: n.contentDescription?.toString() ?: "").trim()
+                if (t.length < 2 || t.contains("добавить", true) ||
+                    t.contains("скрыть", true) || t.contains("поиск", true)) continue
+                val tr = Rect(); n.getBoundsInScreen(tr)
+                if (tr.centerY() < dm.heightPixels * 0.22f) continue
+                if (tr.width() < 35 || tr.height() < 8) continue
+                nameBands.add(Rect(0, tr.centerY() - 42, screenW, tr.centerY() + 42))
+              }
 
-              // Ищем кликабельные маленькие элементы у правого края строки.
-              // Не нажимаем текстовые кнопки «Добавить»/«Скрыть».
+              val rows = mutableListOf<Pair<Int, Int>>()
+              // Ищем крестик только справа и только на высоте текста строки.
               for (n in nodes) {
                 if (!n.isVisibleToUser || !n.isClickable) continue
                 val r = Rect(); n.getBoundsInScreen(r)
-                if (r.width() !in 18..110 || r.height() !in 18..110) continue
-                if (r.centerX() < screenW * 0.78f) continue
-                if (r.centerY() < dm.heightPixels * 0.12f) continue
+                if (r.width() !in 18..76 || r.height() !in 18..76) continue
+                if (r.centerX() < screenW * 0.82f) continue
+                if (r.centerY() < dm.heightPixels * 0.22f) continue
                 val rowText = rowDescription(n).lowercase(Locale.ROOT)
                 if (rowText.contains("добавить") || rowText.contains("скрыть") ||
                     rowText.contains("add") || rowText.contains("hide")) continue
+                if (nameBands.none { r.centerY() in it.top..it.bottom }) continue
                 rows.add(r.centerX() to r.centerY())
               }
 
