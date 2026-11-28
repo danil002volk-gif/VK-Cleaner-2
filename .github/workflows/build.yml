@@ -167,7 +167,11 @@ jobs:
             private var running = false
             private var busy = false
             private var lastTap = 0L
-            private var removed = 0
+            // Счётчик успешных отправок жеста, не подтверждённых удалений.
+            private var tapped = 0
+            private val speeds = longArrayOf(900L, 1600L, 2800L)
+            private val speedNames = arrayOf("быстро", "средне", "медленно")
+            private var speedIndex = 1
             private val h = Handler(Looper.getMainLooper())
             private var downX = 0f
             private var downY = 0f
@@ -236,8 +240,8 @@ jobs:
                 }
               }
               b.setOnLongClickListener {
-                running = false
-                label("СТОП")
+                speedIndex = (speedIndex + 1) % speeds.size
+                label(if (running) "РАБОТАЕТ" else "ГОТОВ")
                 true
               }
               bubble = b
@@ -246,7 +250,7 @@ jobs:
 
             private fun label(s: String) {
               val symbol = if (running) "Ⅱ" else "▶"
-              bubble?.text = "VK $removed\\n$symbol $s"
+              bubble?.text = "VK\\n$tapped\\n$symbol\\n${speedNames[speedIndex]}"
             }
 
             override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -270,14 +274,13 @@ jobs:
               walk(root, nodes, words, 0)
               val text = words.joinToString(" ").lowercase(Locale.ROOT)
               // В присланной записи видно заголовок «Подписчики» и число вверху списка.
-              if (!text.contains("подписчик") || !text.contains("29273") &&
-                  !text.contains("подписчики")) {
+              if (!text.contains("подписчики")) {
                 label("НЕ СПИСОК"); return
               }
 
               val dm = DisplayMetrics()
               @Suppress("DEPRECATION")
-              windowManager.defaultDisplay.getRealMetrics(dm)
+              wm.defaultDisplay.getRealMetrics(dm)
               val screenW = dm.widthPixels
               val rows = mutableListOf<Pair<Int, Int>>()
 
@@ -307,10 +310,10 @@ jobs:
                 .build()
               val ok = dispatchGesture(gesture, object : GestureResultCallback() {
                 override fun onCompleted(g: GestureDescription?) {
-                  removed++
-                  label("НАЖАТО")
+                  tapped++
+                  label("РАБОТАЕТ")
                   busy = false
-                  if (running) h.postDelayed({ scan() }, 1400)
+                  if (running) h.postDelayed({ scan() }, speeds[speedIndex])
                 }
                 override fun onCancelled(g: GestureDescription?) {
                   busy = false
@@ -359,7 +362,7 @@ jobs:
           EOF
 
       - name: Build APK
-        run: gradle --no-daemon assembleDebug
+        run: gradle --no-daemon --stacktrace --info assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
